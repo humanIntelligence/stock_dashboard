@@ -34,7 +34,8 @@ jobs:
       - name: Restore persistent database
         run: |
           mkdir -p .state
-          if git ls-remote --exit-code --heads origin data; then
+          git ls-remote --heads origin data > .state/remote-data-ref
+          if test -s .state/remote-data-ref; then
             git fetch origin data:refs/remotes/origin/data
             git show refs/remotes/origin/data:closebook.sqlite3.gz > .state/closebook.sqlite3.gz
             gzip -d .state/closebook.sqlite3.gz

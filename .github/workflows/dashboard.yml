@@ -1,0 +1,91 @@
+name: Update data and deploy dashboard
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '20 10 * * *' # 18:20 Asia/Shanghai
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: daily-dashboard
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - name: Verify offline behavior
+        run: |
+          python closebook_server.py --self-test
+          python -m unittest discover -s tests
+          node tests/static-api.test.cjs
+      - name: Restore persistent database
+        run: |
+          mkdir -p .state
+          if git ls-remote --exit-code --heads origin data; then
+            git fetch origin data:refs/remotes/origin/data
+            git show refs/remotes/origin/data:closebook.sqlite3.gz > .state/closebook.sqlite3.gz
+            gzip -d .state/closebook.sqlite3.gz
+          fi
+      - name: Collect market data
+        id: collect
+        continue-on-error: true
+        run: python scripts/update_data.py .state/closebook.sqlite3
+      - name: Export dashboard
+        run: python scripts/build_pages.py --db .state/closebook.sqlite3
+      - name: Persist database on data branch
+        run: |
+          python - <<'PY'
+          import gzip, sqlite3
+          source = sqlite3.connect('.state/closebook.sqlite3')
+          target = sqlite3.connect('.state/snapshot.sqlite3')
+          source.backup(target)
+          target.close()
+          source.close()
+          with open('.state/snapshot.sqlite3', 'rb') as f, gzip.open('.state/closebook.sqlite3.gz', 'wb') as out:
+              out.write(f.read())
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          blob=$(git hash-object -w .state/closebook.sqlite3.gz)
+          tree=$(printf '100644 blob %s\tclosebook.sqlite3.gz\n' "$blob" | git mktree)
+          if git show-ref --verify --quiet refs/remotes/origin/data; then
+            commit=$(git commit-tree "$tree" -p refs/remotes/origin/data -m 'Update market snapshot')
+          else
+            commit=$(git commit-tree "$tree" -m 'Initialize market snapshot')
+          fi
+          git push origin "$commit:refs/heads/data"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Report collection result
+        run: echo 'Collection result — ${{ steps.collect.outcome }}. Previous snapshots are retained on failure.' >> "$GITHUB_STEP_SUMMARY"
+    outputs:
+      collection: ${{ steps.collect.outcome }}
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Surface incomplete collection after publishing status
+        if: needs.build.outputs.collection == 'failure'
+        run: |
+          echo 'Market collection was incomplete. Published latest available data and failure status.'
+          exit 1

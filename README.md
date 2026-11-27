@@ -1,0 +1,49 @@
+# 收盘簿 · A 股复盘 Dashboard
+
+GitHub Pages 展示每日扫描、历史信号、行业/概念榜、趋势与 K 线。行情来自原有 AKShare 采集器。
+
+## 自动更新
+
+`.github/workflows/dashboard.yml` 在北京时间每天 **18:20**（UTC 10:20）运行，也支持推送 main 和手动 Run workflow。GitHub 定时任务可能延迟；非交易日保留最近快照。每天运行依赖 GitHub Actions 保持启用。
+
+任务恢复 `data` 分支的压缩 SQLite 数据，运行采集，导出静态 JSON，然后发布 GitHub Pages。采集失败时仍发布旧数据及错误状态，并将工作流标记为失败；可在 Actions 查看原因并手动重试。免费行情接口可能限流或拒绝 GitHub 托管运行器，首次成功采集前页面显示等待状态。
+
+公开站点不包含 SQLite 文件。`data` 分支仅保存公共行情和采集器内部的累计信号池，不保存访客选择。历史信号股票会持续复盘，初次运行时间取决于板块与日线请求数量。
+
+## 网页股票池
+
+加入、移除、撤销保存在当前浏览器的 localStorage，不同浏览器不共享。清理网站数据会删除个人选择。行情和趋势由下一次 Actions 发布更新；缺失有效日线时显示待更新。
+
+## 部署
+
+1. 将项目推送到 GitHub 仓库的 `main` 分支。
+2. 在仓库 Settings → Pages → Build and deployment 中选择 **GitHub Actions**。
+3. Actions → Update data and deploy dashboard → Run workflow。
+4. 成功后访问 `https://<用户名>.github.io/<仓库名>/`。
+
+工作流只使用内置 `GITHUB_TOKEN`，无需配置额外行情密钥。工作流需要 `contents: write`、`pages: write` 和 `id-token: write`；仓库或组织不能禁止 Actions 写入分支。Pages 部署环境允许 main 分支。
+
+参考：[GitHub Pages 自定义工作流官方文档](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)。
+
+## 本机运行与验证
+
+使用 Python 3.12（采集器要求 Python 3.11.5+）：
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python closebook_server.py --self-test
+python -m unittest discover -s tests
+node tests/static-api.test.cjs # Node 22
+python closebook_server.py
+```
+
+静态导出可不安装 AKShare：
+
+```sh
+python scripts/build_pages.py --db closebook.sqlite3
+python -m http.server 8080 --directory dist
+```
+
+本机服务继续支持原有 SQLite 股票池；静态页面使用独立浏览器股票池。原有运行说明见 `收盘簿-本机运行说明.md`。

@@ -46,26 +46,23 @@ jobs:
         run: python scripts/update_data.py .state/closebook.sqlite3
       - name: Export dashboard
         run: python scripts/build_pages.py --db .state/closebook.sqlite3
-      - name: Persist database on data branch
+      - name: Persist database and daily archives on data branch
         run: |
-          python - <<'PY'
-          import gzip, sqlite3
-          source = sqlite3.connect('.state/closebook.sqlite3')
-          target = sqlite3.connect('.state/snapshot.sqlite3')
-          source.backup(target)
-          target.close()
-          source.close()
-          with open('.state/snapshot.sqlite3', 'rb') as f, gzip.open('.state/closebook.sqlite3.gz', 'wb') as out:
-              out.write(f.read())
-          PY
+          python scripts/archive_data.py --db .state/closebook.sqlite3 --output .state/archive-export
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          blob=$(git hash-object -w .state/closebook.sqlite3.gz)
-          tree=$(printf '100644 blob %s\tclosebook.sqlite3.gz\n' "$blob" | git mktree)
+          export GIT_INDEX_FILE="$PWD/.state/data.index"
           if git show-ref --verify --quiet refs/remotes/origin/data; then
-            commit=$(git commit-tree "$tree" -p refs/remotes/origin/data -m 'Update market snapshot')
+            git read-tree refs/remotes/origin/data
           else
-            commit=$(git commit-tree "$tree" -m 'Initialize market snapshot')
+            git read-tree --empty
+          fi
+          git --work-tree="$PWD/.state/archive-export" add -- closebook.sqlite3.gz archive README.md
+          tree=$(git write-tree)
+          if git show-ref --verify --quiet refs/remotes/origin/data; then
+            commit=$(git commit-tree "$tree" -p refs/remotes/origin/data -m 'Save database and dated market archives')
+          else
+            commit=$(git commit-tree "$tree" -m 'Initialize market archives')
           fi
           git push origin "$commit:refs/heads/data"
       - uses: actions/configure-pages@v5

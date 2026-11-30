@@ -1,0 +1,42 @@
+from datetime import date, datetime
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+from closebook_server import CN, Store
+from scripts.update_data import closed_session, backfill
+
+
+class UpdateTest(unittest.TestCase):
+    def test_delayed_run_weekend_and_before_close(self):
+        days = ['2026-11-26', '2026-11-27', '2026-11-30']
+        for dt, expected in [('2026-11-28T03:31', '2026-11-27'), ('2026-11-30T15:20','2026-11-27'),
+                             ('2026-11-29T18:20','2026-11-27'), ('2026-11-30T18:20','2026-11-30')]:
+            self.assertEqual(closed_session(days, datetime.fromisoformat(dt).replace(tzinfo=CN)).isoformat(), expected)
+        self.assertEqual(closed_session(['2026-09-30','2026-10-09'], datetime(2026,10,7,19,tzinfo=CN)), date(2026,9,30))
+
+    def test_backfill_never_uses_current_rankings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'db.sqlite3')
+            collector = Mock(store=store)
+            collector.limit_pool.return_value = {'SZ000001':dict(name='测试',close=12,pct=10)}
+            collector.history.return_value = [['2026-11-27',10,12,10,12,100]]
+            self.assertEqual(backfill(collector,date(2026,11,27)), 'partial')
+            state = store.state('')
+            self.assertEqual(state['rows'][0]['close'], 12)
+            self.assertIsNone(state['rows'][0]['yearHigh'])
+            self.assertFalse(state['report']['highReady'])
+            self.assertEqual(state['status']['state'],'partial')
+            collector.high_pool.assert_not_called()
+            collector.refresh_hot.assert_not_called()
+            collector.catalogs.assert_not_called()
+            self.assertEqual(backfill(collector,date(2026,11,27)), 'ok')
+            self.assertEqual(collector.limit_pool.call_count,1)
+
+    def test_empty_historical_response_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp) / 'db.sqlite3')
+            collector=Mock(store=store)
+            collector.limit_pool.return_value={}
+            with self.assertRaises(RuntimeError): backfill(collector,date(2026,11,27))
+            self.assertEqual(store.state('')['dates'],[])

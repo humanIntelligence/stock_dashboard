@@ -1,4 +1,12 @@
 {
   "schemaVersion": 1,
-  "dates": []
+  "dates": [
+    {
+      "date": "2026-11-27",
+      "file": "2026-11-27.json.gz",
+      "signalCount": 304,
+      "chartCount": 0,
+      "hasHotBoards": false
+    }
+  ]
 }

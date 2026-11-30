@@ -12,7 +12,7 @@ from closebook_server import CN, Collector, Store, analyze, dumps
 
 def closed_session(days, now):
     today = now.date().isoformat()
-    eligible = [d for d in days if d < today or (d == today and now.hour >= 18)]
+    eligible = [d for d in days if d < today or (d == today and now.hour * 60 + now.minute >= 15 * 60 + 5)]
     if not eligible:
         raise RuntimeError('交易日历中没有可采集的已收盘交易日')
     return date.fromisoformat(max(eligible))
@@ -70,7 +70,9 @@ def backfill(collector, day):
             rows.append(row)
             if bars:
                 charts.append((stamp, code, dumps([b[:5] for b in bars[-60:]])))
-    note = '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和行业概念分类无法确认，暂缺。'
+    note = ('收盘初步快照：涨停与日线已按当日采集；一年新高、热门板块及行业概念分类等待 18:20 完整采集。'
+            if day == datetime.now(CN).date() else
+            '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和行业概念分类无法确认，暂缺。')
     if stopped.is_set():
         note += ' 日线接口连续失败，已停止本轮日线请求；未取得的趋势标为待更新。'
     report = dict(historicalBackfill=True, sourceDateVerified=True, total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
@@ -86,7 +88,7 @@ def backfill(collector, day):
             db.execute('DELETE FROM review')
             db.executemany('INSERT INTO review VALUES (?,?)', [(i,dumps(r)) for i,r in reviews.items()])
         db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', ('status', dumps(dict(state='partial', day=stamp, message=note))))
-        db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', ('hot_status', dumps(dict(state='partial', day=stamp, message='历史热门板块榜单无法补采，等待下次当日采集。'))))
+        db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', ('hot_status', dumps(dict(state='partial', day=stamp, message='热门板块榜单暂缺，等待当日盘后完整采集。'))))
     logging.info('Backfilled %s: %s signals, %s charts', stamp, len(rows), len(charts))
     return 'partial'
 
@@ -117,7 +119,7 @@ def update(path, now=None, ak=None):
             ids = [r['id'] for r in store.state(saved_day)['rows']]
             if ids:
                 store.change_pool('add', ids, saved_day)
-        if day < now.date():
+        if day < now.date() or now.hour < 18:
             result = backfill(collector, day)
         else:
             result = collector.run(day)

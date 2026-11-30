@@ -11,7 +11,7 @@ from scripts.update_data import closed_session, backfill
 class UpdateTest(unittest.TestCase):
     def test_delayed_run_weekend_and_before_close(self):
         days = ['2026-11-26', '2026-11-27', '2026-11-30']
-        for dt, expected in [('2026-11-28T03:31', '2026-11-27'), ('2026-11-30T15:20','2026-11-27'),
+        for dt, expected in [('2026-11-28T03:31', '2026-11-27'), ('2026-11-30T14:20','2026-11-27'), ('2026-11-30T15:05','2026-11-30'),
                              ('2026-11-29T18:20','2026-11-27'), ('2026-11-30T18:20','2026-11-30')]:
             self.assertEqual(closed_session(days, datetime.fromisoformat(dt).replace(tzinfo=CN)).isoformat(), expected)
         self.assertEqual(closed_session(['2026-09-30','2026-10-09'], datetime(2026,10,7,19,tzinfo=CN)), date(2026,9,30))

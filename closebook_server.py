@@ -341,6 +341,8 @@ class Store:
 class Collector:
     def __init__(self, store, ak, workers, hot_source='eastmoney'):
         self.store, self.ak, self.workers, self.hot_source = store, ak, workers, hot_source
+        # AKShare 1.20.69 configures request timeouts globally, not on hist_em.
+        ak.set_timeout((10, 12))
         self.gate = threading.Lock()
         self.last_request = 0
 
@@ -457,7 +459,7 @@ class Collector:
     def history(self, id_, day, spot_volume, force=False):
         def pull(start):
             data = self.call(self.ak.stock_zh_a_hist_em, symbol=id_[2:], period='daily',
-                             start_date=start.strftime('%Y%m%d'), end_date=day.strftime('%Y%m%d'), adjust='hfq', timeout=12)
+                             start_date=start.strftime('%Y%m%d'), end_date=day.strftime('%Y%m%d'), adjust='hfq')
             result = {}
             for raw in data[['日期', '开盘', '最高', '最低', '收盘', '成交量']].itertuples(index=False, name=None):
                 d = date.fromisoformat(str(raw[0])[:10]); o,h,l,c,v = (num(x) for x in raw[1:])

@@ -3,7 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock
-from closebook_server import CN, Store
+from types import SimpleNamespace
+from closebook_server import CN, Store, Collector
 from scripts.update_data import closed_session, backfill
 
 
@@ -58,3 +59,18 @@ class UpdateTest(unittest.TestCase):
             collector.history.return_value=[['2026-11-27',10,12,10,12,100]]
             backfill(collector,date(2026,11,27))
             self.assertEqual(store.state('')['report']['scanned'],30)
+
+    def test_hist_em_uses_supported_signature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'db.sqlite3')
+            frame = Mock()
+            frame.__getitem__ = Mock(return_value=frame)
+            frame.itertuples.return_value = iter([('2026-11-27',10,12,10,12,100)])
+            def hist(*, symbol, period, start_date, end_date, adjust):
+                self.assertEqual(end_date, '20261127')
+                return frame
+            ak = SimpleNamespace(stock_zh_a_hist_em=hist, set_timeout=Mock())
+            collector = Collector(store, ak, 4)
+            bars = collector.history('SZ000001',date(2026,11,27),None)
+            self.assertEqual(bars[-1][4],12)
+            ak.set_timeout.assert_called_once_with((10,12))

@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import sys
+import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from closebook_server import CN, Collector, Store, analyze, dumps
 
@@ -21,20 +22,35 @@ def backfill(collector, day):
     """Only use date-addressable sources; current boards/high lists cannot be backdated."""
     store, stamp = collector.store, day.isoformat()
     with store.db() as db:
-        if db.execute('SELECT 1 FROM batches WHERE day=?', (stamp,)).fetchone():
-            return 'ok'
+        existing = db.execute('SELECT report,rows FROM batches WHERE day=?', (stamp,)).fetchone()
+        old_rows = {}
+        if existing:
+            old_report = json.loads(existing[0])
+            if not old_report.get('historicalBackfill') or old_report.get('scanned') == old_report.get('total'):
+                return 'ok'
+            old_rows = {r['id']: r for r in json.loads(existing[1])}
         pool = {i: json.loads(r) for i, r in db.execute('SELECT id,snapshot FROM pool WHERE enabled=1')}
     limits = collector.limit_pool(day)
     if not limits:
         # This endpoint also returns empty outside its retention window.
         raise RuntimeError(f'{stamp} 历史涨停股池为空，无法确认是无信号还是数据已过期；不发布空快照')
     rows, reviews, charts = [], {}, []
+    stopped, lock = threading.Event(), threading.Lock()
+    failures = 0
     def one(code):
+        nonlocal failures
         base = limits.get(code) or pool[code]
         bars = []
         try:
-            bars = collector.history(code, day, None)
+            if not stopped.is_set():
+                bars = collector.history(code, day, None)
+                with lock:
+                    failures = 0
         except Exception as exc:
+            with lock:
+                failures += 1
+                if failures >= 4:
+                    stopped.set()
             logging.warning('历史日线 %s: %s', code, exc)
         row = dict(id=code, name=base['name'], industry=None, concepts=[],
                    taxonomySource='historical-unavailable', **analyze(bars, day))
@@ -44,6 +60,8 @@ def backfill(collector, day):
             # Keep quote close from the dated limit pool (unadjusted); bars are adjusted.
             if code not in limits:
                 row['close'] = bars[-1][4]
+        if row['dataDate'] != stamp and old_rows.get(code, {}).get('dataDate') == stamp:
+            row = old_rows[code]
         return code, row, bars
     with ThreadPoolExecutor(max_workers=4) as executor:
       for code, row, bars in executor.map(one, sorted(limits.keys() | pool.keys())):
@@ -53,12 +71,14 @@ def backfill(collector, day):
             if bars:
                 charts.append((stamp, code, dumps([b[:5] for b in bars[-60:]])))
     note = '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和行业概念分类无法确认，暂缺。'
-    report = dict(total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
+    if stopped.is_set():
+        note += ' 日线接口连续失败，已停止本轮日线请求；未取得的趋势标为待更新。'
+    report = dict(historicalBackfill=True, total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
                   highSource='ths-year', highReady=False, limitSource='eastmoney_pool',
                   taxonomy={'source':'historical-unavailable','industry':[],'concepts':[], 'note':note},
                   published=datetime.now(CN).isoformat(timespec='minutes'), note=note)
     with store.db() as db:
-        db.execute('INSERT INTO batches VALUES (?,?,?)', (stamp, dumps(report), dumps(rows)))
+        db.execute('INSERT OR REPLACE INTO batches VALUES (?,?,?)', (stamp, dumps(report), dumps(rows)))
         store.index_signals(db, stamp, rows)
         db.executemany('INSERT OR REPLACE INTO event_chart VALUES (?,?,?)', charts)
         latest = db.execute('SELECT MAX(day) FROM batches').fetchone()[0]

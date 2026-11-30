@@ -40,3 +40,21 @@ class UpdateTest(unittest.TestCase):
             collector.limit_pool.return_value={}
             with self.assertRaises(RuntimeError): backfill(collector,date(2026,11,27))
             self.assertEqual(store.state('')['dates'],[])
+
+    def test_history_outage_still_publishes_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp) / 'db.sqlite3')
+            collector=Mock(store=store)
+            collector.limit_pool.return_value={f'SZ{i:06}':dict(name='测试',close=12,pct=10) for i in range(30)}
+            collector.history.side_effect=TimeoutError('source unavailable')
+            backfill(collector,date(2026,11,27))
+            state=store.state('')
+            self.assertEqual(len(state['rows']),30)
+            self.assertLessEqual(collector.history.call_count,7)
+            self.assertEqual(state['report']['scanned'],0)
+            self.assertIn('连续失败',state['report']['note'])
+            # A later retry can enrich an incomplete historical snapshot.
+            collector.history.side_effect=None
+            collector.history.return_value=[['2026-11-27',10,12,10,12,100]]
+            backfill(collector,date(2026,11,27))
+            self.assertEqual(store.state('')['report']['scanned'],30)

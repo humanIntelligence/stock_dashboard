@@ -57,7 +57,7 @@ jobs:
           else
             git read-tree --empty
           fi
-          git --work-tree="$PWD/.state/archive-export" add -- closebook.sqlite3.gz archive README.md
+          git --work-tree="$PWD/.state/archive-export" add -A -- closebook.sqlite3.gz archive README.md
           tree=$(git write-tree)
           if git show-ref --verify --quiet refs/remotes/origin/data; then
             commit=$(git commit-tree "$tree" -p refs/remotes/origin/data -m 'Save database and dated market archives')

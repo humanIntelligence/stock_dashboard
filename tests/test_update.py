@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace
-from closebook_server import CN, Store, Collector
+from closebook_server import CN, Store, Collector, parse_limit_pool
 from scripts.update_data import closed_session, backfill
 
 
@@ -74,3 +74,11 @@ class UpdateTest(unittest.TestCase):
             bars = collector.history('SZ000001',date(2026,11,27),None)
             self.assertEqual(bars[-1][4],12)
             ak.set_timeout.assert_called_once_with((10,12))
+
+    def test_limit_pool_rejects_wrong_source_date(self):
+        payload={'rc':0,'data':{'qdate':20261130,'tc':1,'pool':[{'c':'000001','n':'测试','p':12000,'zdp':10}]}}
+        with self.assertRaises(ValueError): parse_limit_pool(payload,date(2026,11,27))
+        payload['data']['qdate']=20261127
+        self.assertEqual(parse_limit_pool(payload,date(2026,11,27))['SZ000001']['close'],12)
+        payload['data']['tc']=2
+        with self.assertRaises(ValueError): parse_limit_pool(payload,date(2026,11,27))

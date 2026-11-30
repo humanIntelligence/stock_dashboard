@@ -84,6 +84,25 @@ def code_id(value):
     return None
 
 
+def parse_limit_pool(payload, day):
+    data = payload.get('data')
+    if payload.get('rc', 0) != 0 or not isinstance(data, dict):
+        raise ValueError('涨停股池接口未返回有效数据')
+    if str(data.get('qdate')) != day.strftime('%Y%m%d'):
+        raise ValueError(f"涨停股池返回日期 {data.get('qdate')} 与请求日期 {day} 不符，拒绝发布")
+    rows = data.get('pool')
+    if not isinstance(rows, list) or data.get('tc') != len(rows):
+        raise ValueError('涨停股池条数不完整')
+    out = {}
+    for row in rows:
+        sid = code_id(row.get('c'))
+        price, pct = num(row.get('p')), num(row.get('zdp'))
+        if not sid or sid in out or not row.get('n') or price is None or pct is None:
+            raise ValueError('涨停股池字段缺失或代码重复')
+        out[sid] = dict(name=str(row['n']), close=price / 1000, pct=pct)
+    return out
+
+
 def num(value):
     try:
         f = float(value)
@@ -505,17 +524,13 @@ class Collector:
         return bars
 
     def limit_pool(self, day):
-        """涨停信号直接使用东方财富专题股池，不自行补收或剔除个股。"""
-        frame = self.call(self.ak.stock_zt_pool_em, date=day.strftime('%Y%m%d'))
-        if frame.empty:
-            return {}
-        out = {}
-        for code,name,close,pct in frame[['代码','名称','最新价','涨跌幅']].itertuples(index=False,name=None):
-            sid = code_id(code)
-            if not sid:
-                raise ValueError(f'东方财富涨停股池返回了无法解析的股票代码：{code}')
-            out[sid] = dict(name=str(name),close=num(close),pct=num(pct))
-        return out
+        """Validate the source date; AKShare's table drops this essential metadata."""
+        from akshare.utils import http
+        response = self.call(http.get, url='https://push2ex.eastmoney.com/getTopicZTPool',
+            params=dict(ut='7eea3edcaed734bea9cbfc24409ed989', dpt='wz.ztzt',
+                        Pageindex=0, pagesize=10000, sort='fbt:asc', date=day.strftime('%Y%m%d')), timeout=15)
+        response.raise_for_status()
+        return parse_limit_pool(response.json(), day)
 
     def high_pool(self, day):
         from akshare.utils import http

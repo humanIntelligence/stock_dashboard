@@ -26,7 +26,7 @@ def backfill(collector, day):
         old_rows = {}
         if existing:
             old_report = json.loads(existing[0])
-            if not old_report.get('historicalBackfill') or old_report.get('scanned') == old_report.get('total'):
+            if not old_report.get('historicalBackfill') or (old_report.get('sourceDateVerified') and old_report.get('scanned') == old_report.get('total')):
                 return 'ok'
             old_rows = {r['id']: r for r in json.loads(existing[1])}
         pool = {i: json.loads(r) for i, r in db.execute('SELECT id,snapshot FROM pool WHERE enabled=1')}
@@ -73,7 +73,7 @@ def backfill(collector, day):
     note = '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和行业概念分类无法确认，暂缺。'
     if stopped.is_set():
         note += ' 日线接口连续失败，已停止本轮日线请求；未取得的趋势标为待更新。'
-    report = dict(historicalBackfill=True, total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
+    report = dict(historicalBackfill=True, sourceDateVerified=True, total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
                   highSource='ths-year', highReady=False, limitSource='eastmoney_pool',
                   taxonomy={'source':'historical-unavailable','industry':[],'concepts':[], 'note':note},
                   published=datetime.now(CN).isoformat(timespec='minutes'), note=note)
@@ -97,6 +97,15 @@ def update(path, now=None, ak=None):
     store = Store(path)
     now = now or datetime.now(CN)
     collector = Collector(store, ak, 4)
+    with store.db() as db:
+        unverified = [d for d,r in db.execute('SELECT day,report FROM batches')
+                      if json.loads(r).get('historicalBackfill') and not json.loads(r).get('sourceDateVerified')]
+        for d in unverified:
+            for table in ('batches','event_chart','signal_members','indexed_days'):
+                db.execute(f'DELETE FROM {table} WHERE day=?', (d,))
+        if unverified:
+            db.execute('DELETE FROM pool WHERE id NOT IN (SELECT id FROM signal_members)')
+            db.execute('DELETE FROM review WHERE id NOT IN (SELECT id FROM signal_members)')
     try:
         # Refresh and validate the real exchange calendar, including holidays.
         collector.trade_date(now.date())

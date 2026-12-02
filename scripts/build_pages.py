@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from closebook_server import Store, HERE, dumps
+from closebook_server import Store, HERE, dumps, empty_review, held_days
 
 
 def build(db_path, output):
@@ -19,6 +19,16 @@ def build(db_path, output):
         events = [dict(id=i, day=d, industry=json.loads(ind) if ind and ind.startswith('[') else [ind], concepts=json.loads(cs))
                   for i, d, ind, cs in db.execute('SELECT id,day,industry,concepts FROM signal_members')]
     # The collector pool tracks all past signals, independent of each visitor's selection.
+    signal_pool = {}
+    with store.db() as db:
+        for day, payload in db.execute('SELECT day,rows FROM batches ORDER BY day'):
+            for row in json.loads(payload):
+                previous = signal_pool.get(row['id'])
+                first = previous['first'] if previous else day
+                current = reviews.get(row['id']) or (row if row.get('dataDate') == latest['date'] else dict(row, **empty_review()))
+                signal_pool[row['id']] = dict(current, first=first, last=day, joinedAt=first,
+                    heldDays=held_days(calendar, first, latest['date']), heldDaysEstimated=not bool(calendar))
+    latest['signalPool'] = signal_pool
     latest['pool'] = {}
     latest['poolDays'] = dict(all=0, industry={}, concepts={})
     latest.update(calendar=calendar, reviews=reviews, events=events)
@@ -35,7 +45,12 @@ def build(db_path, output):
         (data / f'charts-{day}.json').write_text(dumps(charts), encoding='utf-8')
     html = (HERE / 'closebook.html').read_text(encoding='utf-8')
     html = html.replace('content="demo"', 'content="static"', 1)
-    html = html.replace('<script>', '<script src="static-api.js"></script><script>', 1)
+    # Bundle the first snapshot and adapter so partial network failures cannot leave an empty shell.
+    bootstrap = dumps(latest).replace('<', '\\u003c')
+    adapter = (HERE / 'scripts/static-api.js').read_text(encoding='utf-8')
+    html = html.replace('<script>', '<noscript>请启用 JavaScript 查看行情列表。</noscript>'
+                        + '<script>window.closebookBootstrap=' + bootstrap + ';\n' + adapter + '</script><script>', 1)
+    html = html.replace('复盘已入池股票；趋势标签更新，移除由你决定。', '自动汇总历次扫描命中的股票；移除与恢复仅影响当前浏览器。')
     html = html.replace('18:00 北京时间启动', '18:20 北京时间自动更新')
     html = html.replace('北京时间 18:00 后更新', '北京时间 18:20 自动更新')
     html = html.replace("demo?'示例数据':'AKShare'", "demo?'示例数据':'每日行情 · 本地自选'")

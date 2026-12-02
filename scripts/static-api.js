@@ -1,16 +1,18 @@
 /* Personal selections stay in this browser; market data is a daily static snapshot. */
 (() => {
   const key = 'closebook.pages.pool.v1:' + location.pathname.replace(/index\.html$/, '');
-  const read = () => {try {return JSON.parse(localStorage.getItem(key) || '{}')} catch {return {}}};
+  const read = () => {try {const value=JSON.parse(localStorage.getItem(key) || '{}');return value && typeof value==='object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter(([,v])=>v && typeof v==='object' && v.row)) : {}} catch {return {}}};
   const save = value => localStorage.setItem(key, JSON.stringify(value));
-  let current;
+  let current, snapshot = window.closebookBootstrap || null, firstLoad = true;
   async function json(file) {
     const response = await fetch(new URL('data/' + file, document.baseURI), {cache:'no-store'});
     if (!response.ok) throw Error('行情文件加载失败，请稍后刷新（' + response.status + '）');
     return response.json();
   }
   function personal(data) {
-    const selected = read(), pool = {}, sets = {all:new Set(), industry:{}, concepts:{}};
+    const selected = Object.fromEntries(Object.entries(data.signalPool || {}).map(([id,row])=>[id,{row,first:row.first,joinedAt:row.joinedAt,enabled:true}]));
+    Object.assign(selected, read());
+    const pool = {}, sets = {all:new Set(), industry:{}, concepts:{}};
     for (const [id, entry] of Object.entries(selected)) {
       if (!entry.enabled) continue;
       const row = data.reviews[id];
@@ -36,7 +38,17 @@
   window.closebookStaticApi = async (path, body) => {
     const url = new URL(path, 'https://static.invalid/');
     if (url.pathname === '/state') {
-      const data = await json('latest.json');
+      let warning = '';
+      if (!firstLoad || !snapshot) {
+        try {snapshot = await json('latest.json')}
+        catch (error) {
+          if (!snapshot) throw error;
+          warning = `网络更新失败，继续显示 ${snapshot.date || '已有'} 快照。`;
+        }
+      }
+      firstLoad = false;
+      const data = JSON.parse(JSON.stringify(snapshot));
+      if (warning) data.status = {...data.status, message:warning + (data.status?.message || '')};
       const day = url.searchParams.get('date');
       if (day && data.dates.includes(day)) Object.assign(data, await json(day + '.json'));
       Object.assign(data, personal(data));
@@ -57,7 +69,10 @@
           const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
           selected[id] = {row, first:selected[id]?.first || current.date,
             joinedAt:selected[id]?.enabled ? selected[id].joinedAt : today, enabled:true};
-        } else if (selected[id]) selected[id].enabled = body.action === 'restore';
+        } else {
+          if (!selected[id] && current.pool[id]) selected[id]={row:current.pool[id],first:current.pool[id].first,joinedAt:current.pool[id].joinedAt,enabled:true};
+          if (selected[id]) selected[id].enabled = body.action === 'restore';
+        }
       }
       save(selected);
       return {ok:true};

@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 ID = re.compile(r'(?:SH|SZ|BJ)[0-9]{6}')
 BK = re.compile(r'BK[0-9]+')
 EM_BOARD_KINDS = {'industry':('行业','m:90 t:2 f:!50',50), 'concepts':('概念','m:90 t:3 f:!50',150)}
-EM_BOARD_API = 'https://push2.eastmoney.com/api/qt/clist/get'
+EM_BOARD_API = 'https://17.push2.eastmoney.com/api/qt/clist/get'
 LEGACY_TAX = {'source':'legacy', 'industry':[], 'concepts':[]}
 
 
@@ -309,12 +309,15 @@ class Store:
                 data = json.loads(v)
                 if data.get('source')=='eastmoney-grid':
                     hot_rows[d] = data
-            hot_meta = {k:json.loads(v) for k,v in db.execute("SELECT k,payload FROM cache WHERE k IN ('calendar','hot_status','em_catalog_industry','em_catalog_concepts')")}
+            hot_meta = {k:json.loads(v) for k,v in db.execute("SELECT k,payload FROM cache WHERE k IN ('calendar','hot_status','hot_preview','em_catalog_industry','em_catalog_concepts')")}
         status = json.loads(status[0]) if status else {'state': 'idle'}
         hot_status = hot_meta.get('hot_status', {})
         schedule = hot_meta.get('calendar', {}).get('days', [])
         through = max(max(hot_rows,default=''),hot_status.get('day',''))
         hot = hot_history(hot_rows,schedule,through)
+        preview = hot_meta.get('hot_preview', {})
+        if preview.get('day', '') > hot.get('latest', ''):
+            hot.update(latest=preview['day'], boards=preview['boards'], provisional=True)
         hot['status'] = hot_status
         current_catalog = {'source':'eastmoney-grid','catalogDates':{}}
         for kind in EM_BOARD_KINDS:
@@ -558,7 +561,7 @@ class Collector:
                           highPrev=num(prev),highPrevDate=pd if re.fullmatch(r'\d{4}-\d{2}-\d{2}',pd) else None)
         return out
 
-    def refresh_hot(self, day, catalogs, force=False):
+    def refresh_hot(self, day, catalogs, force=False, provisional=False):
         stamp = day.isoformat()
         with self.store.db() as db:
             existing = db.execute('SELECT boards FROM hot_batches WHERE day=?',(stamp,)).fetchone()
@@ -592,7 +595,12 @@ class Collector:
                 boards['unknown'][kind] = sorted(unknown)
             if datetime.now(CN).date()!=day:
                 raise ValueError('热门板块采集跨过北京时间午夜')
+            if provisional:
+                self.store.put('hot_preview', {'day':stamp, 'boards':boards})
+                self.store.put('hot_status', {'day':stamp,'state':'partial','message':'盘中快照，涨幅和资金流仍会变化；盘后确认后才计入历史热门。'})
+                return True
             with self.store.db() as db:
+                db.execute("DELETE FROM cache WHERE k='hot_preview'")
                 db.execute('INSERT OR REPLACE INTO hot_batches VALUES (?,?)',(stamp,dumps(boards)))
                 db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)',('hot_status',dumps({'day':stamp,'state':'ok'})))
             return True

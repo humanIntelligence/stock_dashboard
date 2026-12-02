@@ -26,9 +26,24 @@ class PagesTest(unittest.TestCase):
             state = json.loads((out / 'data/latest.json').read_text())
             self.assertEqual(state['date'], '2026-11-24')
             self.assertEqual(state['pool'], {})
+            self.assertIn(row['id'], state['signalPool'])
+            self.assertEqual(state['signalPool'][row['id']]['first'], '2026-11-24')
             self.assertEqual(state['events'][0]['id'], row['id'])
             self.assertEqual(json.loads((out / 'data/charts-2026-11-24.json').read_text())[row['id']][0][4], 2)
             html = (out / 'index.html').read_text()
             self.assertIn('content="static"', html)
-            self.assertLess(html.index('src="static-api.js"'), html.index('async function api'))
+            self.assertLess(html.index('window.closebookBootstrap='), html.index('async function api'))
+            self.assertNotIn('src="static-api.js"', html)
+            self.assertIn('window.closebookStaticApi =', html)
             self.assertFalse(list(out.rglob('*.sqlite3')))
+
+    def test_intraday_boards_are_not_counted_as_closing_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp)/'db.sqlite3')
+            store.put('hot_preview',{'day':'2026-12-02','boards':{'industry':{'today':[{'name':'测试板块','value':1}]}}})
+            hot=store.state('')['hot']
+            self.assertTrue(hot['provisional'])
+            self.assertEqual(hot['latest'],'2026-12-02')
+            self.assertFalse(hot['history'])
+            with store.db() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM hot_batches').fetchone()[0],0)

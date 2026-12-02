@@ -88,7 +88,7 @@ def backfill(collector, day):
             db.execute('DELETE FROM review')
             db.executemany('INSERT INTO review VALUES (?,?)', [(i,dumps(r)) for i,r in reviews.items()])
         db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', ('status', dumps(dict(state='partial', day=stamp, message=note))))
-        db.execute('INSERT OR REPLACE INTO cache VALUES (?,?)', ('hot_status', dumps(dict(state='partial', day=stamp, message='热门板块榜单暂缺，等待当日盘后完整采集。'))))
+        # Board status is owned by its independent collection path.
     logging.info('Backfilled %s: %s signals, %s charts', stamp, len(rows), len(charts))
     return 'partial'
 
@@ -110,7 +110,11 @@ def update(path, now=None, ak=None):
             db.execute('DELETE FROM review WHERE id NOT IN (SELECT id FROM signal_members)')
     try:
         # Refresh and validate the real exchange calendar, including holidays.
-        collector.trade_date(now.date())
+        is_trade_day = collector.trade_date(now.date())
+        # Boards are available intraday; never mislabel them as a historical closing list.
+        if is_trade_day and 9 * 60 + 30 <= now.hour * 60 + now.minute < 18 * 60:
+            catalogs, _ = collector.catalogs(now.date())
+            collector.refresh_hot(now.date(), catalogs, provisional=True)
         day = closed_session(store.get('calendar')['days'], now)
         logging.info('Actual start: %s; target closed trading session: %s', now.isoformat(), day)
         with store.db() as db:

@@ -82,3 +82,20 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(parse_limit_pool(payload,date(2026,11,27))['SZ000001']['close'],12)
         payload['data']['tc']=2
         with self.assertRaises(ValueError): parse_limit_pool(payload,date(2026,11,27))
+
+    def test_rate_limit_stops_retries_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp)/'db.sqlite3')
+            ak=SimpleNamespace(set_timeout=Mock())
+            collector=Collector(store,ak,4)
+            class Push2RateLimitError(Exception): pass
+            calls=[]
+            def source_em():
+                calls.append(1)
+                raise Push2RateLimitError('rate limited')
+            with self.assertRaises(Push2RateLimitError): collector.call(source_em)
+            self.assertEqual(len(calls),1)
+            restarted=Collector(store,ak,4)
+            with self.assertRaisesRegex(RuntimeError,'冷却'): restarted.call(source_em)
+            self.assertEqual(len(calls),1)
+            self.assertEqual(restarted.call(lambda: 'other provider'), 'other provider')

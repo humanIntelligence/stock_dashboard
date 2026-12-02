@@ -367,15 +367,29 @@ class Collector:
         ak.set_timeout((10, 12))
         self.gate = threading.Lock()
         self.last_request = 0
+        saved_limit = store.get('em_rate_limit_until')
+        if saved_limit is None and '限流' in store.get('hot_status', {}).get('message', ''):
+            saved_limit = time.time() + 3600
+            store.put('em_rate_limit_until', saved_limit)
+        self.rate_limited_until = saved_limit or 0
 
     def call(self, fn, **kwargs):
+        eastmoney = 'eastmoney.com' in kwargs.get('url', '') or getattr(fn, '__name__', '').endswith('_em')
         for attempt in range(2):
             try:
                 with self.gate:
+                    if eastmoney and time.time() < self.rate_limited_until:
+                        raise RuntimeError('东方财富限流冷却中，本轮不再请求；等待下一次定时更新。')
                     time.sleep(max(0, .36 - (time.monotonic() - self.last_request)))
                     self.last_request = time.monotonic()
                 return fn(**kwargs)
-            except Exception:
+            except Exception as exc:
+                if type(exc).__name__ == 'Push2RateLimitError':
+                    self.rate_limited_until = time.time() + 3600
+                    self.store.put('em_rate_limit_until', self.rate_limited_until)
+                    raise
+                if eastmoney and time.time() < self.rate_limited_until:
+                    raise
                 if attempt:
                     raise
                 time.sleep(1.5)

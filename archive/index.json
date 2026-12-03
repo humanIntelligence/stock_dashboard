@@ -5,42 +5,42 @@
       "date": "2026-11-26",
       "file": "2026-11-26.json.gz",
       "signalCount": 65,
-      "chartCount": 0,
+      "chartCount": 65,
       "hasHotBoards": false
     },
     {
       "date": "2026-11-27",
       "file": "2026-11-27.json.gz",
       "signalCount": 417,
-      "chartCount": 0,
+      "chartCount": 417,
       "hasHotBoards": false
     },
     {
       "date": "2026-11-30",
       "file": "2026-11-30.json.gz",
       "signalCount": 226,
-      "chartCount": 43,
+      "chartCount": 226,
       "hasHotBoards": false
     },
     {
       "date": "2026-12-01",
       "file": "2026-12-01.json.gz",
       "signalCount": 65,
-      "chartCount": 0,
+      "chartCount": 65,
       "hasHotBoards": false
     },
     {
       "date": "2026-12-02",
       "file": "2026-12-02.json.gz",
       "signalCount": 85,
-      "chartCount": 0,
+      "chartCount": 85,
       "hasHotBoards": false
     },
     {
       "date": "2026-12-03",
       "file": "2026-12-03.json.gz",
       "signalCount": 88,
-      "chartCount": 0,
+      "chartCount": 88,
       "hasHotBoards": false
     }
   ]

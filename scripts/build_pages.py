@@ -54,7 +54,7 @@ def build(db_path, output):
     latest['poolDays'] = dict(all=0, industry={}, concepts={})
     latest.update(calendar=calendar, reviews=reviews, events=events)
     if not latest['dates'] and latest['status']['state'] in ('idle', 'closed'):
-        latest['status']['message'] = '等待首次盘后采集。每日北京时间 18:20 自动更新；个人股票池仅保存在当前浏览器。'
+        latest['status']['message'] = '等待首次盘后采集。每小时自动检查，交易日收盘后更新；个人股票池仅保存在当前浏览器。'
     (data / 'latest.json').write_text(dumps(latest), encoding='utf-8')
     for day in latest['dates']:
         state = store.state(day)
@@ -73,8 +73,8 @@ def build(db_path, output):
     html = html.replace('<script>', '<noscript>请启用 JavaScript 查看行情列表。</noscript>'
                         + '<script>window.closebookBootstrap=' + bootstrap + ';\n' + adapter + '</script><script>', 1)
     html = html.replace('复盘已入池股票；趋势标签更新，移除由你决定。', '自动汇总历次扫描命中的股票；移除与恢复仅影响当前浏览器。')
-    html = html.replace('18:00 北京时间启动', '18:20 北京时间自动更新')
-    html = html.replace('北京时间 18:00 后更新', '北京时间 18:20 自动更新')
+    html = html.replace('18:00 北京时间启动', '每小时自动检查（北京时间）')
+    html = html.replace('北京时间 18:00 后更新', '每小时自动检查，盘中榜单会单独标注')
     html = html.replace("demo?'示例数据':'AKShare'", "demo?'示例数据':'每日行情 · 本地自选'")
     (output / 'index.html').write_text(html, encoding='utf-8')
     (output / 'static-api.js').write_text((HERE / 'scripts/static-api.js').read_text(encoding='utf-8'), encoding='utf-8')

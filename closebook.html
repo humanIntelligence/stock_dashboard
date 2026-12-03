@@ -130,13 +130,12 @@ function draw(){
  if(S.group&&!dict.some(g=>groupKey(g)===S.group)){S.group='';S.page=0;S.checks.clear()}
  const groups=dict.map(board=>{
    const key=groupKey(board),rs=b.filter(r=>belongs(r,key));
-   return {...board,key,total:rs.length,a:scan?rs.filter(r=>r.limit).length:rs.length,b:scan?rs.filter(r=>r[curHigh()]).length:rs.filter(r=>r.trend==='down').length,days:poolDays?(poolDays[S.dim]?.[key]??0):null};
+   const name=key==='未匹配'?(S.dim==='concepts'&&viewTax().conceptsSource?'未采集 / 无精准概念':missingClassification?'分类未采集':board.name):board.name;
+   return {...board,name,key,total:rs.length,a:scan?rs.filter(r=>r.limit).length:rs.length,b:scan?rs.filter(r=>r[curHigh()]).length:rs.filter(r=>r.trend==='down').length,days:poolDays?(poolDays[S.dim]?.[key]??0):null};
  }).sort((a,b)=>(scan?0:(b.days??0)-(a.days??0))||b.total-a.total);
  const groupName=groups.find(g=>g.key===S.group)?.name;
  const peak=Math.max(1,...groups.flatMap(g=>[g.a,g.b]));
  const gr=({key,name,a,b:second,days,code,freshness})=>{
-   if(key==='未匹配'&&missingClassification)name='分类未采集';
-   if(key==='未匹配'&&S.dim==='concepts'&&viewTax().conceptsSource)name='未采集 / 无精准概念';
    if(S.dim==='concepts'&&viewTax().conceptsSource)days=null;
    const isOn=key===S.group, ok=have&&freshness!=='missing',value=n=>ok?n:'—';
    const content=scan?`<span class="meter" aria-hidden="true"><i style="width:${ok?Math.min(a/peak*100,100):0}%"></i></span><span class="num nRed">${value(a)}</span><span class="meter blue" aria-hidden="true"><i style="width:${ok&&highReady?Math.min(second/peak*100,100):0}%"></i></span><span class="num nBlue">${highReady?value(second):'—'}</span>`:`<span class="num">${value(a)}</span><span class="num">${value(second)}</span><span class="num days ${!days?'zero':''}">${have?(days??'—'):'—'}</span>`;

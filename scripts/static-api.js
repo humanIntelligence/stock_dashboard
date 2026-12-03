@@ -3,15 +3,38 @@
   const key = 'closebook.pages.pool.v1:' + location.pathname.replace(/index\.html$/, '');
   const read = () => {try {const value=JSON.parse(localStorage.getItem(key) || '{}');return value && typeof value==='object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter(([,v])=>v && typeof v==='object' && v.row)) : {}} catch {return {}}};
   const save = value => localStorage.setItem(key, JSON.stringify(value));
-  let current, snapshot = window.closebookBootstrap || null, firstLoad = true;
+  let current, snapshot = window.closebookBootstrap || null, refreshing, stateRequest = 0;
+  let personalSource, personalSelection, personalCache;
+  const days = new Map();
   async function json(file) {
     const response = await fetch(new URL('data/' + file, document.baseURI), {cache:'no-store'});
     if (!response.ok) throw Error('行情文件加载失败，请稍后刷新（' + response.status + '）');
     return response.json();
   }
-  function personal(data) {
+  function historical(day) {
+    if (!days.has(day)) {
+      const pending = json(day + '.json').catch(error => {
+        if (days.get(day) === pending) days.delete(day);
+        throw error;
+      });
+      days.set(day, pending);
+    }
+    return days.get(day);
+  }
+  function refresh() {
+    if (!refreshing) refreshing = json('latest.json').then(next => {
+      // Retain historical cache across polls of the same publication. A changed
+      // publication can include corrected history or updated classifications.
+      if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
+        days.clear();
+        snapshot = next;
+      }
+    }).finally(() => {refreshing = null});
+    return refreshing;
+  }
+  function personal(data, overrides) {
     const selected = Object.fromEntries(Object.entries(data.signalPool || {}).map(([id,row])=>[id,{row,first:row.first,joinedAt:row.joinedAt,enabled:true}]));
-    Object.assign(selected, read());
+    Object.assign(selected, overrides);
     const pool = {}, sets = {all:new Set(), industry:{}, concepts:{}};
     for (const [id, entry] of Object.entries(selected)) {
       if (!entry.enabled) continue;
@@ -48,21 +71,29 @@
   window.closebookStaticApi = async (path, body) => {
     const url = new URL(path, 'https://static.invalid/');
     if (url.pathname === '/state') {
+      const request = ++stateRequest;
       let warning = '';
-      if (!firstLoad || !snapshot) {
-        try {snapshot = await json('latest.json')}
+      if (url.searchParams.get('refresh') === '1' || !snapshot) {
+        try {await refresh()}
         catch (error) {
           if (!snapshot) throw error;
           warning = `网络更新失败，继续显示 ${snapshot.date || '已有'} 快照。`;
         }
       }
-      firstLoad = false;
-      const data = JSON.parse(JSON.stringify(snapshot));
+      const source = snapshot;
+      const data = JSON.parse(JSON.stringify(source));
       if (warning) data.status = {...data.status, message:warning + (data.status?.message || '')};
       const day = url.searchParams.get('date');
-      if (day && data.dates.includes(day)) Object.assign(data, await json(day + '.json'));
-      Object.assign(data, personal(data));
-      current = data;
+      if (day && day !== source.date && data.dates.includes(day)) Object.assign(data, JSON.parse(JSON.stringify(await historical(day))));
+      const overrides = read(), selection = JSON.stringify(overrides);
+      if (personalSource !== source || personalSelection !== selection) {
+        personalCache = personal(source, overrides);
+        personalSource = source;
+        personalSelection = selection;
+      }
+      Object.assign(data, personalCache);
+      // A slower earlier selection must not replace the active day's pool API state.
+      if (request === stateRequest) current = data;
       return data;
     }
     if (url.pathname === '/chart') {

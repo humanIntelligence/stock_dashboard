@@ -118,6 +118,33 @@ def num(value):
         return None
 
 
+def parse_tencent_bars(payload, id_, day):
+    """Tencent order is date/open/close/high/low/volume (volume is in lots)."""
+    if payload.get('code') != 0:
+        raise ValueError('腾讯日线返回失败')
+    record = payload.get('data', {}).get(id_.lower(), {})
+    key = 'hfqday' if 'hfqday' in record else 'day'
+    rows = record.get(key)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('腾讯日线为空或股票代码不符')
+    bars = {}
+    for raw in rows:
+        stamp = date.fromisoformat(raw[0])
+        o,c,h,l,v = (num(x) for x in raw[1:6])
+        if stamp > day:
+            continue
+        if any(x is None for x in (o,h,l,c,v)) or not (0 < l <= min(o,c) <= max(o,c) <= h) or v < 0:
+            raise ValueError('腾讯日线 OHLC 或成交量异常')
+        if not v:
+            continue
+        if raw[0] in bars:
+            raise ValueError('腾讯日线日期重复')
+        bars[raw[0]] = [raw[0],o,h,l,c,v]
+    if not bars:
+        raise ValueError('腾讯未返回所选日期之前的有效日线')
+    return [bars[d] for d in sorted(bars)], 'hfq' if key == 'hfqday' else 'none'
+
+
 def empty_review():
     return {'trend': 'pending', 'ma20': None, 'ma60': None, 'dataDate': None,
             'yearHigh': None, 'limit': None, 'pct': None, 'close': None}
@@ -506,6 +533,32 @@ class Collector:
         return assignments['industry'], assignments['concepts'], public, notes
 
     def history(self, id_, day, spot_volume, force=False):
+        try:
+            if getattr(self, 'history_em_unavailable', False):
+                raise RuntimeError('本轮东方财富日线不可用，改用腾讯日线')
+            bars = self._history_em(id_, day, spot_volume, force)
+            # Existing caches can have been filled by the independent provider.
+            if not self.store.get('bar_source:'+id_):
+                self.store.put('bar_source:'+id_, dict(source='eastmoney', adjustment='hfq'))
+            return bars
+        except Exception as exc:
+            LOG.warning('东方财富日线 %s 未取得，尝试腾讯：%s', id_, exc)
+            self.history_em_unavailable = True
+        with self.store.db() as db:
+            cached = db.execute('SELECT stamp,payload FROM bar_cache WHERE id=?', (id_,)).fetchone()
+        if cached and cached[0] == day.isoformat() and not force:
+            return json.loads(cached[1])
+        from akshare.utils import http
+        response = self.call(http.get, url='https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get',
+                             params={'param':f'{id_.lower()},day,{day-timedelta(days=420)},{day},640,hfq'}, timeout=(10,15))
+        response.raise_for_status()
+        bars, adjustment = parse_tencent_bars(response.json(), id_, day)
+        with self.store.db() as db:
+            db.execute('INSERT OR REPLACE INTO bar_cache VALUES (?,?,?)', (id_,day.isoformat(),dumps(bars)))
+        self.store.put('bar_source:'+id_, dict(source='tencent', adjustment=adjustment))
+        return bars
+
+    def _history_em(self, id_, day, spot_volume, force=False):
         def pull(start):
             data = self.call(self.ak.stock_zh_a_hist_em, symbol=id_[2:], period='daily',
                              start_date=start.strftime('%Y%m%d'), end_date=day.strftime('%Y%m%d'), adjust='hfq')
@@ -551,6 +604,7 @@ class Collector:
             raise ValueError('当日日线缺失或成交量与盘后全市场快照不符')
         with self.store.db() as db:
             db.execute('INSERT OR REPLACE INTO bar_cache VALUES (?,?,?)', (id_,stamp,dumps(bars)))
+        self.store.put('bar_source:'+id_, dict(source='eastmoney', adjustment='hfq'))
         return bars
 
     def limit_pool(self, day):
@@ -708,6 +762,10 @@ class Collector:
                     except Exception as exc:
                         LOG.warning('日线 %s: %s', i, exc)
                 r = dict(static(i,name), **analyze(bars,day))
+                source = self.store.get('bar_source:'+i, {'source':'eastmoney','adjustment':'hfq'})
+                r.update(barCount=len(bars), barsSource=source['source'], barAdjustment=source['adjustment'],
+                         trendReason=('最近有效日线为 '+bars[-1][0] if bars and bars[-1][0]!=stamp else
+                                      f'有效日线仅 {len(bars)} 根，趋势需要至少 65 根' if len(bars)<65 else ''))
                 r.update(pct=pct,close=close)
                 if i in highs:
                     r.update(highs[i])

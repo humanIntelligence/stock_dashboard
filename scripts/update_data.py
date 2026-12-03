@@ -9,6 +9,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from closebook_server import CN, Collector, Store, analyze, dumps
 from scripts.classifications import refresh as refresh_classifications
+from scripts.enrich_history import enrich as enrich_history
 
 
 def closed_session(days, now):
@@ -137,6 +138,8 @@ def update(path, now=None, ak=None):
         for stamp, rows in snapshots:
             if rows:
                 store.change_pool('add', [r['id'] for r in rows], stamp)
+        # Charts/trends must run even if board catalogs or full-market quotes fail.
+        history_status = enrich_history(collector, day)
         # Separate company-profile service; cache current labels without rewriting history.
         from akshare.utils import http
         refresh_classifications(store, now.date(), http.get)
@@ -151,7 +154,7 @@ def update(path, now=None, ak=None):
             hot_ok = collector.refresh_hot(now.date(), catalogs, provisional=True)
             if not hot_ok:
                 result = 'failed'
-        return int(result == 'failed')
+        return int(result == 'failed' or bool(history_status['failed']) or history_status['stopped'])
     except Exception as exc:
         logging.exception('Collection failed')
         store.put('status', dict(state='failed', day=now.date().isoformat(),

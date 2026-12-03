@@ -88,8 +88,14 @@ def parse_limit_pool(payload, day):
     data = payload.get('data')
     if payload.get('rc', 0) != 0 or not isinstance(data, dict):
         raise ValueError('涨停股池接口未返回有效数据')
-    if str(data.get('qdate')) != day.strftime('%Y%m%d'):
-        raise ValueError(f"涨停股池返回日期 {data.get('qdate')} 与请求日期 {day} 不符，拒绝发布")
+    # qdate is the latest market day, not the requested historical pool date.
+    # AKShare's date parameter selects the pool; retain and validate qdate as metadata only.
+    try:
+        market_day = datetime.strptime(str(data.get('qdate')), '%Y%m%d').date()
+    except ValueError as exc:
+        raise ValueError('涨停股池缺少有效市场日期') from exc
+    if market_day < day:
+        raise ValueError('请求日期晚于股池最新市场日')
     rows = data.get('pool')
     if not isinstance(rows, list) or data.get('tc') != len(rows):
         raise ValueError('涨停股池条数不完整')
@@ -99,7 +105,8 @@ def parse_limit_pool(payload, day):
         price, pct = num(row.get('p')), num(row.get('zdp'))
         if not sid or sid in out or not row.get('n') or price is None or pct is None:
             raise ValueError('涨停股池字段缺失或代码重复')
-        out[sid] = dict(name=str(row['n']), close=price / 1000, pct=pct)
+        out[sid] = dict(name=str(row['n']), close=price / 1000, pct=pct,
+                        industry=str(row['hybk']).strip() if row.get('hybk') else None)
     return out
 
 
@@ -547,7 +554,10 @@ class Collector:
             params=dict(ut='7eea3edcaed734bea9cbfc24409ed989', dpt='wz.ztzt',
                         Pageindex=0, pagesize=10000, sort='fbt:asc', date=day.strftime('%Y%m%d')), timeout=15)
         response.raise_for_status()
-        return parse_limit_pool(response.json(), day)
+        payload = response.json()
+        result = parse_limit_pool(payload, day)
+        self.limit_metadata = dict(requestedDate=day.isoformat(), marketDate=str(payload['data']['qdate']), dateBasis='request-parameter')
+        return result
 
     def high_pool(self, day):
         from akshare.utils import http
@@ -667,14 +677,17 @@ class Collector:
             industry, concepts, taxonomy, member_notes = self.groups(day, set(target_ids), catalogs)
             classification_notes = [*catalog_notes,*member_notes]
             taxonomy['note'] = '；'.join(classification_notes)
+            if not industry and not concepts:
+                taxonomy = dict(source='eastmoney-pool', industry=[{'name':n} for n in sorted({r['industry'] for r in limits.values() if r.get('industry')})], concepts=[], conceptsUnavailable=True, note=taxonomy['note'])
             notes = [*classification_notes,*extra_notes]
             def static(i, name):
                 inds, cs = industry.get(i,[]), concepts.get(i,[])
-                first = inds[0] if inds else {}
+                fallback_industry = limits.get(i, {}).get('industry')
+                first = inds[0] if inds else {'name':fallback_industry}
                 return dict(id=i,name=name,industry=first.get('name'),industryCode=first.get('code'),
-                            industries=[b['name'] for b in inds],industryCodes=[b['code'] for b in inds],
+                            industries=[b['name'] for b in inds] or ([fallback_industry] if fallback_industry else []),industryCodes=[b['code'] for b in inds],
                             concepts=[c['name'] for c in cs],conceptCodes=[c['code'] for c in cs],
-                            taxonomySource='eastmoney-grid',previous=previous.get(i))
+                            taxonomySource=taxonomy['source'],previous=previous.get(i))
             reviews, charts = {}, []
             scanned = 0
             def one(i):
@@ -693,7 +706,7 @@ class Collector:
                 if i in highs:
                     r.update(highs[i])
                 if i in limits:
-                    r.update(limits[i])
+                    r.update({k:v for k,v in limits[i].items() if k!='industry'})
                 r.update(limit=i in limits,yearHigh=(i in highs) if high_ready else None)
                 return i,r,bars
             with ThreadPoolExecutor(max_workers=self.workers) as executor:

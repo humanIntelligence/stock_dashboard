@@ -8,6 +8,7 @@ import sys
 import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from closebook_server import CN, Collector, Store, analyze, dumps
+from scripts.classifications import refresh as refresh_classifications
 
 
 def closed_session(days, now):
@@ -18,7 +19,7 @@ def closed_session(days, now):
     return date.fromisoformat(max(eligible))
 
 
-def backfill(collector, day):
+def backfill(collector, day, enrich_bars=True):
     """Only use date-addressable sources; current boards/high lists cannot be backdated."""
     store, stamp = collector.store, day.isoformat()
     with store.db() as db:
@@ -26,7 +27,7 @@ def backfill(collector, day):
         old_rows = {}
         if existing:
             old_report = json.loads(existing[0])
-            if not old_report.get('historicalBackfill') or (old_report.get('sourceDateVerified') and old_report.get('scanned') == old_report.get('total')):
+            if not old_report.get('historicalBackfill') or (old_report.get('industryCaptured') and old_report.get('sourceDateVerified') and old_report.get('scanned') == old_report.get('total')):
                 return 'ok'
             old_rows = {r['id']: r for r in json.loads(existing[1])}
         pool = {i: json.loads(r) for i, r in db.execute('SELECT id,snapshot FROM pool WHERE enabled=1')}
@@ -42,7 +43,7 @@ def backfill(collector, day):
         base = limits.get(code) or pool[code]
         bars = []
         try:
-            if not stopped.is_set():
+            if enrich_bars and not stopped.is_set():
                 bars = collector.history(code, day, None)
                 with lock:
                     failures = 0
@@ -52,8 +53,9 @@ def backfill(collector, day):
                 if failures >= 4:
                     stopped.set()
             logging.warning('历史日线 %s: %s', code, exc)
-        row = dict(id=code, name=base['name'], industry=None, concepts=[],
-                   taxonomySource='historical-unavailable', **analyze(bars, day))
+        row = dict(id=code, name=base['name'], industry=base.get('industry') if code in limits else None, concepts=[],
+                   classificationStatus={'industry':'ready' if code in limits and base.get('industry') else 'unavailable','concepts':'unavailable'},
+                   taxonomySource='eastmoney-pool', **analyze(bars, day))
         row.update(limit=code in limits, yearHigh=None, close=base.get('close') if code in limits else None,
                    pct=base.get('pct') if code in limits else None)
         if bars and bars[-1][0] == stamp:
@@ -61,7 +63,7 @@ def backfill(collector, day):
             if code not in limits:
                 row['close'] = bars[-1][4]
         if row['dataDate'] != stamp and old_rows.get(code, {}).get('dataDate') == stamp:
-            row = old_rows[code]
+            row.update({key:old_rows[code].get(key) for key in ('trend','ma20','ma60','dataDate')})
         return code, row, bars
     with ThreadPoolExecutor(max_workers=4) as executor:
       for code, row, bars in executor.map(one, sorted(limits.keys() | pool.keys())):
@@ -70,14 +72,16 @@ def backfill(collector, day):
             rows.append(row)
             if bars:
                 charts.append((stamp, code, dumps([b[:5] for b in bars[-60:]])))
-    note = ('收盘初步快照：涨停与日线已按当日采集；一年新高、热门板块及行业概念分类等待 18:20 完整采集。'
+    note = ('收盘初步快照：涨停与日线已按当日采集；一年新高、热门板块及概念分类等待盘后完整采集；行业来自股池随附字段。'
             if day == datetime.now(CN).date() else
-            '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和行业概念分类无法确认，暂缺。')
+            '延迟任务补采：涨停与日线来自指定交易日；历史一年新高、热门板块和概念分类无法确认，暂缺；行业采用该日股池随附字段。')
     if stopped.is_set():
         note += ' 日线接口连续失败，已停止本轮日线请求；未取得的趋势标为待更新。'
-    report = dict(historicalBackfill=True, sourceDateVerified=True, total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
+    report = dict(historicalBackfill=True, sourceDateVerified=True, industryCaptured=True,
+                  dateBasis='request-parameter', total=len(reviews), scanned=sum(r['dataDate'] == stamp for r in reviews.values()),
                   highSource='ths-year', highReady=False, limitSource='eastmoney_pool',
-                  taxonomy={'source':'historical-unavailable','industry':[],'concepts':[], 'note':note},
+                  taxonomy={'source':'eastmoney-pool','industry':[{'name':name} for name in sorted({r['industry'] for r in rows if r.get('industry')})],
+                            'concepts':[], 'conceptsUnavailable':True, 'note':note},
                   published=datetime.now(CN).isoformat(timespec='minutes'), note=note)
     with store.db() as db:
         db.execute('INSERT OR REPLACE INTO batches VALUES (?,?,?)', (stamp, dumps(report), dumps(rows)))
@@ -111,22 +115,42 @@ def update(path, now=None, ak=None):
     try:
         # Refresh and validate the real exchange calendar, including holidays.
         is_trade_day = collector.trade_date(now.date())
-        # Boards are available intraday; never mislabel them as a historical closing list.
-        if is_trade_day and 9 * 60 + 30 <= now.hour * 60 + now.minute < 18 * 60:
-            catalogs, _ = collector.catalogs(now.date())
-            collector.refresh_hot(now.date(), catalogs, provisional=True)
-        day = closed_session(store.get('calendar')['days'], now)
+        days = store.get('calendar')['days']
+        day = closed_session(days, now)
         logging.info('Actual start: %s; target closed trading session: %s', now.isoformat(), day)
         with store.db() as db:
-            dates = [d for (d,) in db.execute('SELECT day FROM batches ORDER BY day')]
-        for saved_day in dates:
-            ids = [r['id'] for r in store.state(saved_day)['rows']]
-            if ids:
-                store.change_pool('add', ids, saved_day)
-        if day < now.date() or now.hour < 18:
-            result = backfill(collector, day)
-        else:
+            saved = {d:json.loads(r) for d,r in db.execute('SELECT day,report FROM batches')}
+        # Catch up the bounded recent window first. Optional board calls must not starve this step.
+        recent = [d for d in days if d <= day.isoformat()][-5:]
+        failures = []
+        for stamp in recent:
+            report = saved.get(stamp, {})
+            if stamp not in saved or (report.get('historicalBackfill') and not report.get('industryCaptured')):
+                try:
+                    backfill(collector, date.fromisoformat(stamp), enrich_bars=False)
+                except Exception as exc:
+                    failures.append(f'{stamp}: {str(exc)[:100]}')
+                    logging.exception('Core snapshot %s failed', stamp)
+        # Populate the collector pool from all now-saved days for subsequent trend reviews.
+        with store.db() as db:
+            snapshots = [(d,json.loads(r)) for d,r in db.execute('SELECT day,rows FROM batches ORDER BY day')]
+        for stamp, rows in snapshots:
+            if rows:
+                store.change_pool('add', [r['id'] for r in rows], stamp)
+        # Separate company-profile service; cache current labels without rewriting history.
+        from akshare.utils import http
+        refresh_classifications(store, now.date(), http.get)
+        if failures:
+            store.put('status', dict(state='partial', message='部分交易日未取得：' + '；'.join(failures)))
+        result = 'failed' if failures else 'ok'
+        if day == now.date() and now.hour >= 18:
             result = collector.run(day)
+        # Intraday boards are a separate, optional stage AFTER durable stock snapshots.
+        elif is_trade_day and 9 * 60 + 30 <= now.hour * 60 + now.minute < 18 * 60:
+            catalogs, _ = collector.catalogs(now.date())
+            hot_ok = collector.refresh_hot(now.date(), catalogs, provisional=True)
+            if not hot_ok:
+                result = 'failed'
         return int(result == 'failed')
     except Exception as exc:
         logging.exception('Collection failed')

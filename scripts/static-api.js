@@ -16,7 +16,10 @@
     for (const [id, entry] of Object.entries(selected)) {
       if (!entry.enabled) continue;
       const row = data.reviews[id];
-      const latest = row || {...entry.row, trend:'pending', ma20:null, ma60:null, dataDate:null};
+      const latest = {...(row || {...entry.row, trend:'pending', ma20:null, ma60:null, dataDate:null})};
+      const classified=data.signalPool?.[id];
+      if (classified?.conceptsAsOf) Object.assign(latest,{concepts:classified.concepts,conceptCodes:[],conceptsAsOf:classified.conceptsAsOf});
+      if (!latest.industry && classified?.industry) latest.industry=classified.industry;
       const dates = data.events.filter(e => e.id === id).map(e => e.day).sort();
       pool[id] = {...latest, first:dates[0] || entry.first, last:dates.at(-1) || entry.first,
         joinedAt:entry.joinedAt, heldDays:data.calendar.filter(d => d >= entry.joinedAt && d <= data.dates[0]).length,

@@ -94,10 +94,11 @@ function boardList(dim){
  const old=(dim==='industry'?all.map(r=>r.industry):all.flatMap(r=>r.concepts||[])).filter(Boolean);
  return [...new Set(old)].sort((a,b)=>a.localeCompare(b,'zh-CN')).map(name=>({name}));
 }
-function groupKey(b){return viewTax().source==='eastmoney-grid'?(b.code||b.name):b.name}
+function codedGroups(){return viewTax().source==='eastmoney-grid'&&!(S.dim==='concepts'&&viewTax().conceptsSource)}
+function groupKey(b){return codedGroups()?(b.code||b.name):b.name}
 function belongs(r,key){
  if(!key)return true;
- const codes=viewTax().source==='eastmoney-grid';
+ const codes=codedGroups();
  const items=S.dim==='industry'?(codes?r.industryCodes||(r.industryCode?[r.industryCode]:[]):r.industry?[r.industry]:[]):r[codes?'conceptCodes':'concepts']||[];
  return key==='未匹配'?!items.length:items.includes(key);
 }
@@ -120,9 +121,10 @@ function draw(){
  $('dateBox').innerHTML=`<div class="trade">${dateHtml}<small>${scan?'交易日':'最近复盘'}</small></div><p style="text-align:right">${demo?'18:00 批次示例':S.status.state==='running'?'正在更新': scan&&S.report.published?escapeTime(S.report.published)+' 发布（北京时间）':'18:00 北京时间启动'}</p>`;
  const legacy=scan&&!demo&&have&&S.report.limitSource!=='eastmoney_pool';const b=base(), count=f=>b.filter(r=>has(r,f)).length, stat=scan?[['all','命中股票',b.length,''],['limit',legacy?'涨停（旧口径）':'涨停股池',count('limit'),'red'],['high',win+'新高',highReady?count('high'):'—','blue']]:[['all','累计在池',b.length,''],['up','上升',count('up'),'red'],['down','已跌破',count('down'),'green']];
  $('counts').innerHTML=stat.map(([k,label,n,cl])=>`<button class="stat ${cl} ${k===S.filter?'on':''}" data-filter="${k}" aria-pressed="${k===S.filter}"><span>${label}</span><b class="num">${have?n:'—'}${have&&typeof n==='number'?'<small>只</small>':''}</b></button>`).join('');
- const msgs=[], rep=S.report||{};if(!demo&&S.status.message)msgs.push(S.status.message);if(!demo&&S.status.state==='idle'&&!have)msgs.push('还没有已发布的行情。可运行后端的 --update-now 先完成一次采集。');if(legacy)msgs.push('该历史快照采用旧涨停口径，未按东方财富专题回填。');if(!demo&&rep.note&&scan)msgs.push(rep.note);if(!scan&&viewTax().note)msgs.push(viewTax().note);if(viewTax().source==='legacy')msgs.push('此快照仍显示旧分类；不按今天的成分股回填历史。');$('notice').hidden=!msgs.length;$('notice').textContent=[...new Set(msgs)].join('　');
- $('groupTitle').textContent=scan?'信号分布':'在池分布';$('groupSub').textContent=viewTax().source==='legacy'?'旧分类快照':(demo?'东方财富分类示例':`东方财富${S.dim==='industry'?'行业':'概念'}`);$('groupSearch').hidden=!S.zero;$('legend').className=scan?'legend':'poolHeader poolCols muted';$('legend').innerHTML=scan?'<span><i class="dot"></i>涨停</span><span><i class="dot blue"></i>新高</span>':`<span>${S.dim==='industry'?'行业':'概念'}</span><span>在池</span><span>已跌破</span><span class="nBlue">上榜天数</span>`;
+ const msgs=[], rep=S.report||{};if(!demo&&S.status.message)msgs.push(S.status.message);if(!demo&&S.status.state==='idle'&&!have)msgs.push('还没有已发布的行情。可运行后端的 --update-now 先完成一次采集。');if(legacy)msgs.push('该历史快照采用旧涨停口径，未按东方财富专题回填。');if(!demo&&rep.note&&scan)msgs.push(rep.note);if(viewTax().note)msgs.push(viewTax().note);if(viewTax().source==='legacy')msgs.push('此快照仍显示旧分类；不按今天的成分股回填历史。');$('notice').hidden=!msgs.length;$('notice').textContent=[...new Set(msgs)].join('　');
+ $('groupTitle').textContent=scan?'信号分布':'在池分布';$('groupSub').textContent=S.dim==='concepts'&&viewTax().conceptsSource?'F10 当前精准概念 · '+viewTax().conceptsAsOf:viewTax().source==='eastmoney-pool'&&S.dim==='industry'?'东方财富股池随附行业':viewTax().source==='legacy'?'旧分类快照':(demo?'东方财富分类示例':`东方财富${S.dim==='industry'?'行业':'概念'}`);$('groupSearch').hidden=!S.zero;$('legend').className=scan?'legend':'poolHeader poolCols muted';$('legend').innerHTML=scan?'<span><i class="dot"></i>涨停</span><span><i class="dot blue"></i>新高</span>':`<span>${S.dim==='industry'?'行业':'概念'}</span><span>在池</span><span>已跌破</span><span class="nBlue">上榜天数</span>`;
  const poolDays=scan?null:demo?examplePoolDays():S.poolDays;
+ const missingClassification = S.dim==='concepts' ? (viewTax().conceptsUnavailable||viewTax().source==='historical-unavailable') : viewTax().source==='historical-unavailable';
  const dict=[...boardList(S.dim),{name:'未匹配'}];
  if(S.group&&!dict.some(g=>groupKey(g)===S.group)){S.group='';S.page=0;S.checks.clear()}
  const groups=dict.map(board=>{
@@ -132,6 +134,8 @@ function draw(){
  const groupName=groups.find(g=>g.key===S.group)?.name;
  const peak=Math.max(1,...groups.flatMap(g=>[g.a,g.b]));
  const gr=({key,name,a,b:second,days,code,freshness})=>{
+   if(key==='未匹配'&&missingClassification)name='分类未采集';
+   if(S.dim==='concepts'&&viewTax().conceptsSource)days=null;
    const isOn=key===S.group, ok=have&&freshness!=='missing',value=n=>ok?n:'—';
    const content=scan?`<span class="meter" aria-hidden="true"><i style="width:${ok?Math.min(a/peak*100,100):0}%"></i></span><span class="num nRed">${value(a)}</span><span class="meter blue" aria-hidden="true"><i style="width:${ok&&highReady?Math.min(second/peak*100,100):0}%"></i></span><span class="num nBlue">${highReady?value(second):'—'}</span>`:`<span class="num">${value(a)}</span><span class="num">${value(second)}</span><span class="num days ${!days?'zero':''}">${have?(days??'—'):'—'}</span>`;
    const aria=scan?`${name}，涨停 ${value(a)}，新高 ${highReady?value(second):'待更新'}`:`${name}，在池 ${value(a)}，已跌破 ${value(second)}，上榜 ${have&&days!=null?days+' 天':'暂无数据'}`;
@@ -149,7 +153,7 @@ function draw(){
  const all=visible(), size=8,maxPage=Math.max(0,Math.ceil(all.length/size)-1);S.page=Math.min(maxPage,Math.max(0,S.page));const list=all.slice(S.page*size,(S.page+1)*size);const eligible=list.filter(r=>!S.pool[r.id]);const marked=eligible.filter(r=>S.checks.has(r.id));const chosen=all.filter(r=>S.checks.has(r.id)&&!S.pool[r.id]);
  const signalTags=r=>(r.limit?tag('涨停','red'):'')+(r[curHigh()]?tag(win+'新高','blue'):'');
  const rowGroups=r=>S.dim==='industry'?r.industries||(r.industry?[r.industry]:[]):r.concepts||[];
- const groupCell=r=>{const rs=rowGroups(r);return `<td title="${esc(rs.join('、'))}">${esc(groupName||rs[0]||'未匹配')}${!S.group&&rs.length>1?` <span class="muted">+${rs.length-1}</span>`:''}</td>`};
+ const groupCell=r=>{const rs=rowGroups(r);return `<td title="${esc(rs.join('、'))}">${esc(groupName||rs[0]||(missingClassification?'分类未采集':'未匹配'))}${!S.group&&rs.length>1?` <span class="muted">+${rs.length-1}</span>`:''}</td>`};
  $('table').innerHTML=list.length?`<table class="roster"><thead><tr>${scan?'<th><input id="allCheck" type="checkbox" aria-label="勾选本页未入池股票"></th>':''}<th>股票</th><th>${S.dim==='industry'?'行业':'概念'}</th><th>${scan?'当日信号':'趋势'}</th><th>涨跌幅</th>${scan?'':'<th>在池天数</th>'}<th>${scan?'入池':'操作'}</th></tr></thead><tbody>${list.map(r=>`<tr>${scan?`<td><input type="checkbox" data-check="${esc(r.id)}" aria-label="选择${esc(r.name)}" ${S.pool[r.id]?'disabled':S.checks.has(r.id)?'checked':''}></td>`:''}<td><button class="name" data-detail="${esc(r.id)}" title="查看本地日 K 线">${esc(r.name)}</button><a class="ticker stockLink" href="${esc(stockUrl(r.id))}" target="_blank" rel="noopener noreferrer" aria-label="在同花顺打开${esc(r.name)}">${esc(r.id)} ↗</a></td>${groupCell(r)}<td>${scan?signalTags(r):tag(trendText[r.trend]||'待更新',trendClass[r.trend])}</td><td class="num ${r.pct>0?'nRed':r.pct<0?'':'muted'}"${r.pct<0?' style="color:var(--teal)"':''}>${pct(r.pct)}</td>${scan?'':`<td class="num" title="${esc(r.heldDaysEstimated?'旧入池日期或交易日历不完整，按现有记录估算':r.joinedAt?'自 '+r.joinedAt+' 起，只计交易日':'无入池日期')}">${r.heldDays==null?'—':(r.heldDaysEstimated?'约 ':'')+r.heldDays+' 天'}</td>`}<td>${scan?S.pool[r.id]?'<span class="muted">已在池</span>':`<button class="textbtn" data-addone="${esc(r.id)}">加入</button>`:`<button class="remove" data-remove="${esc(r.id)}">移除</button>`}</td></tr>`).join('')}</tbody></table>`:`<div class="empty">${!scan&&!b.length?'个人股票池尚未添加股票。<button class="textbtn" data-view="scan">查看每日扫描并加入股票</button>':!have?'行情尚未发布。':'当前筛选没有匹配股票。'}</div>`;
  if($('allCheck')){Object.assign($('allCheck'),{disabled:!eligible.length,checked:!!eligible.length&&marked.length===eligible.length,indeterminate:!!marked.length&&marked.length<eligible.length});$('allCheck').onchange=e=>{eligible.forEach(r=>e.target.checked?S.checks.add(r.id):S.checks.delete(r.id));draw();$('allCheck')?.focus()}}
  $('add').textContent=chosen.length?`加入已选 ${chosen.length} 只`:'加入股票池';$('add').disabled=!chosen.length;$('tableFoot').innerHTML=`<span>${have?`${all.length} 只${scan&&all.some(r=>!S.pool[r.id])?'　<button class="textbtn" data-action="bulk">加入筛选结果</button>':''}`:'—'}</span><span class="pager">${maxPage?`<button data-page="prev" ${S.page===0?'disabled':''}>上一页</button><span class="num">${S.page+1}/${maxPage+1}</span><button data-page="next" ${S.page>=maxPage?'disabled':''}>下一页</button>`:''}</span>`;

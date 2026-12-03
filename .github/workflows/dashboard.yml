@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '20 10,12,14 * * *' # 18:20, 20:20, 22:20 Asia/Shanghai (retry windows)
+    - cron: '17 * * * *' # Hourly catch-up checks; snapshots only use closed sessions
   workflow_dispatch:
 permissions:
   contents: write

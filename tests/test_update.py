@@ -75,9 +75,10 @@ class UpdateTest(unittest.TestCase):
             self.assertEqual(bars[-1][4],12)
             ak.set_timeout.assert_called_once_with((10,12))
 
-    def test_limit_pool_rejects_wrong_source_date(self):
+    def test_limit_pool_uses_requested_date_not_latest_market_marker(self):
         payload={'rc':0,'data':{'qdate':20261130,'tc':1,'pool':[{'c':'000001','n':'测试','p':12000,'zdp':10}]}}
-        with self.assertRaises(ValueError): parse_limit_pool(payload,date(2026,11,27))
+        self.assertIn('SZ000001',parse_limit_pool(payload,date(2026,11,27)))
+        with self.assertRaises(ValueError): parse_limit_pool(payload,date(2026,12,1))
         payload['data']['qdate']=20261127
         self.assertEqual(parse_limit_pool(payload,date(2026,11,27))['SZ000001']['close'],12)
         payload['data']['tc']=2
@@ -99,3 +100,16 @@ class UpdateTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'冷却'): restarted.call(source_em)
             self.assertEqual(len(calls),1)
             self.assertEqual(restarted.call(lambda: 'other provider'), 'other provider')
+
+    def test_core_snapshot_keeps_industry_without_optional_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp)/'db.sqlite3')
+            collector=Mock(store=store)
+            collector.limit_pool.return_value={'SZ000001':dict(name='测试',close=12,pct=10,industry='银行')}
+            backfill(collector,date(2026,12,1),enrich_bars=False)
+            state=store.state('')
+            self.assertEqual(state['rows'][0]['industry'],'银行')
+            self.assertEqual(state['taxonomy']['industry'],[{'name':'银行'}])
+            self.assertTrue(state['taxonomy']['conceptsUnavailable'])
+            collector.history.assert_not_called()
+            collector.catalogs.assert_not_called()

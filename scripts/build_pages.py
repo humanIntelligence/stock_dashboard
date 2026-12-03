@@ -13,6 +13,23 @@ def build(db_path, output):
     data = output / 'data'
     data.mkdir(exist_ok=True)
     latest = store.state('')
+    current_concepts = store.get('f10_concepts', {})
+    def classify(rows, taxonomy):
+        names, dates = set(), set()
+        for row in rows:
+            cached = current_concepts.get(row['id'])
+            if cached is not None:
+                row['concepts'] = cached['names']
+                row['conceptCodes'] = []
+                row['conceptsAsOf'] = cached['asOf']
+                dates.add(cached['asOf'])
+                names.update(cached['names'])
+        if dates:
+            taxonomy.update(concepts=[{'name':n} for n in sorted(names)], conceptsUnavailable=False,
+                            conceptsSource='eastmoney-f10-current', conceptsAsOf=max(dates))
+            taxonomy['note'] = '概念按 F10 当前精准概念展示（截至 '+max(dates)+'），不代表历史归属；不回填历史概念上榜天数。'
+        return taxonomy
+    classify(latest['rows'], latest['taxonomy'])
     with store.db() as db:
         calendar = store.get('calendar', {}).get('days', [])
         reviews = {i: json.loads(r) for i, r in db.execute('SELECT id,payload FROM review')}
@@ -26,8 +43,12 @@ def build(db_path, output):
                 previous = signal_pool.get(row['id'])
                 first = previous['first'] if previous else day
                 current = reviews.get(row['id']) or (row if row.get('dataDate') == latest['date'] else dict(row, **empty_review()))
+                current = dict(current)
+                if not current.get('industry') and row.get('industry'):
+                    current['industry'] = row['industry']
                 signal_pool[row['id']] = dict(current, first=first, last=day, joinedAt=first,
                     heldDays=held_days(calendar, first, latest['date']), heldDaysEstimated=not bool(calendar))
+    classify(list(signal_pool.values()), latest['poolTaxonomy'])
     latest['signalPool'] = signal_pool
     latest['pool'] = {}
     latest['poolDays'] = dict(all=0, industry={}, concepts={})
@@ -37,6 +58,7 @@ def build(db_path, output):
     (data / 'latest.json').write_text(dumps(latest), encoding='utf-8')
     for day in latest['dates']:
         state = store.state(day)
+        classify(state['rows'], state['taxonomy'])
         # Shared metadata lives in latest.json; historical snapshots keep their own taxonomy.
         payload = {k: state[k] for k in ('date', 'report', 'rows', 'taxonomy')}
         (data / f'{day}.json').write_text(dumps(payload), encoding='utf-8')

@@ -7,6 +7,13 @@
       "signalCount": 226,
       "chartCount": 43,
       "hasHotBoards": false
+    },
+    {
+      "date": "2026-12-02",
+      "file": "2026-12-02.json.gz",
+      "signalCount": 85,
+      "chartCount": 0,
+      "hasHotBoards": false
     }
   ]
 }

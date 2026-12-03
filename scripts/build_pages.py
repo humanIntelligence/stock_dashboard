@@ -15,6 +15,8 @@ def build(db_path, output):
     latest = store.state('')
     current_concepts = store.get('f10_concepts', {})
     def classify(rows, taxonomy):
+        if taxonomy.get('source') != 'eastmoney-grid':
+            taxonomy['industry'] = [{'name':n} for n in sorted({r['industry'] for r in rows if r.get('industry')})]
         names, dates = set(), set()
         for row in rows:
             cached = current_concepts.get(row['id'])

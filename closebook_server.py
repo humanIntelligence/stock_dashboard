@@ -374,28 +374,34 @@ class Collector:
         ak.set_timeout((10, 12))
         self.gate = threading.Lock()
         self.last_request = 0
-        saved_limit = store.get('em_rate_limit_until')
-        if saved_limit is None and '限流' in store.get('hot_status', {}).get('message', ''):
-            saved_limit = time.time() + 3600
-            store.put('em_rate_limit_until', saved_limit)
-        self.rate_limited_until = saved_limit or 0
+        self.rate_limits = store.get('em_rate_limits', {})
+        # Legacy cooldowns came from the board quote service. They must not suppress
+        # the independently served push2ex dated pools or company-profile service.
+        legacy = store.get('em_rate_limit_until', 0)
+        if legacy:
+            self.rate_limits.setdefault('push2', legacy)
 
     def call(self, fn, **kwargs):
-        eastmoney = 'eastmoney.com' in kwargs.get('url', '') or getattr(fn, '__name__', '').endswith('_em')
+        host = urlsplit(kwargs.get('url', '')).hostname or ''
+        host = re.sub(r'^\d+\.', '', host)
+        key = host.split('.')[0] if re.fullmatch(r'push2(?:his|ex|delay)?\.eastmoney\.com', host) else None
+        name = getattr(fn, '__name__', '')
+        if not key and name.endswith('_em'):
+            key = 'push2his' if 'hist' in name or 'fund_flow_market' in name else 'push2'
         for attempt in range(2):
             try:
                 with self.gate:
-                    if eastmoney and time.time() < self.rate_limited_until:
-                        raise RuntimeError('东方财富限流冷却中，本轮不再请求；等待下一次定时更新。')
+                    if key and time.time() < self.rate_limits.get(key, 0):
+                        raise RuntimeError(f'东方财富 {key} 接口限流冷却中；其他独立数据接口仍会继续采集。')
                     time.sleep(max(0, .36 - (time.monotonic() - self.last_request)))
                     self.last_request = time.monotonic()
                 return fn(**kwargs)
             except Exception as exc:
                 if type(exc).__name__ == 'Push2RateLimitError':
-                    self.rate_limited_until = time.time() + 3600
-                    self.store.put('em_rate_limit_until', self.rate_limited_until)
+                    self.rate_limits[key or 'push2'] = time.time() + 3600
+                    self.store.put('em_rate_limits', self.rate_limits)
                     raise
-                if eastmoney and time.time() < self.rate_limited_until:
+                if key and time.time() < self.rate_limits.get(key, 0):
                     raise
                 if attempt:
                     raise

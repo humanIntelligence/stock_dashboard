@@ -113,3 +113,17 @@ class UpdateTest(unittest.TestCase):
             self.assertTrue(state['taxonomy']['conceptsUnavailable'])
             collector.history.assert_not_called()
             collector.catalogs.assert_not_called()
+
+    def test_board_cooldown_does_not_block_dated_pool_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import time
+            store=Store(Path(tmp)/'db.sqlite3')
+            store.put('em_rate_limits',{'push2':time.time()+3600})
+            collector=Collector(store,SimpleNamespace(set_timeout=Mock()),4)
+            calls=[]
+            def get(**kwargs):
+                calls.append(kwargs['url']);return 'pool available'
+            with self.assertRaisesRegex(RuntimeError,'冷却'):
+                collector.call(get,url='https://17.push2.eastmoney.com/api/qt/clist/get')
+            self.assertEqual(collector.call(get,url='https://push2ex.eastmoney.com/getTopicZTPool'),'pool available')
+            self.assertEqual(len(calls),1)

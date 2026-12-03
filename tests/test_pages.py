@@ -47,3 +47,24 @@ class PagesTest(unittest.TestCase):
             self.assertFalse(hot['history'])
             with store.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM hot_batches').fetchone()[0],0)
+
+    def test_classification_survives_empty_review_and_records_empty_concepts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            store=Store(root/'test.sqlite3')
+            row=dict(id='SZ000001',name='测试',industry='银行',industries=[],concepts=[],limit=True)
+            review=dict(row,industry=None,classificationStatus={'industry':'unavailable','concepts':'unavailable'})
+            with store.db() as db:
+                db.execute('INSERT INTO batches VALUES (?,?,?)',('2026-12-02','{}',dumps([row])))
+                db.execute('INSERT INTO review VALUES (?,?)',(row['id'],dumps(review)))
+            store.put('f10_concepts',{row['id']:{'names':[],'asOf':'2026-12-03'}})
+            build(root/'test.sqlite3',root/'dist')
+            state=json.loads((root/'dist/data/latest.json').read_text())
+            classified=state['signalPool'][row['id']]
+            self.assertEqual(classified['industries'],['银行'])
+            self.assertEqual(classified['classificationStatus'],{'industry':'ready','concepts':'none'})
+            self.assertEqual(classified['conceptsAsOf'],'2026-12-03')
+            # Export enrichments must not rewrite the dated historical record.
+            with store.db() as db:
+                stored=json.loads(db.execute('SELECT rows FROM batches').fetchone()[0])[0]
+            self.assertNotIn('conceptsAsOf',stored)

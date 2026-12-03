@@ -15,6 +15,11 @@ def build(db_path, output):
     latest = store.state('')
     current_concepts = store.get('f10_concepts', {})
     def classify(rows, taxonomy):
+        for row in rows:
+            if row.get('industry') and not row.get('industries'):
+                row['industries'] = [row['industry']]
+            row['classificationStatus'] = dict(row.get('classificationStatus') or {})
+            row['classificationStatus']['industry'] = 'ready' if row.get('industries') else 'unavailable'
         if taxonomy.get('source') != 'eastmoney-grid':
             taxonomy['industry'] = [{'name':n} for n in sorted({r['industry'] for r in rows if r.get('industry')})]
         names, dates = set(), set()
@@ -24,6 +29,7 @@ def build(db_path, output):
                 row['concepts'] = cached['names']
                 row['conceptCodes'] = []
                 row['conceptsAsOf'] = cached['asOf']
+                row['classificationStatus']['concepts'] = 'ready' if cached['names'] else 'none'
                 dates.add(cached['asOf'])
                 names.update(cached['names'])
         if dates:

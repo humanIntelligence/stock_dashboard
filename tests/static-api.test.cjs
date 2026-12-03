@@ -34,6 +34,24 @@ vm.runInNewContext(fs.readFileSync('scripts/static-api.js','utf8'),ctx);
   assert.equal(Object.keys((await api('state')).pool).length,0);
   await api('pool',{action:'restore',ids:[row.id]});
   assert.equal(Object.keys((await api('state')).pool).length,1);
+  // A saved selection and a newer review can both carry obsolete classification.
+  // Published classification wins without losing removal preferences or trend.
+  latest.reviews[row.id]={...row,industry:'旧行业',industries:[],industryCodes:['BK999'],concepts:['旧概念'],conceptCodes:['BK998']};
+  Object.assign(latest.signalPool[row.id],{industry:'银行',industries:[],concepts:['金融科技'],conceptsAsOf:'2026-12-03',taxonomySource:'eastmoney-pool',classificationStatus:{industry:'ready',concepts:'ready'}});
+  state=await api('state');
+  assert.equal(state.pool[row.id].industry,'银行');
+  assert.equal(JSON.stringify(state.pool[row.id].industries),'["银行"]');
+  assert.equal(state.pool[row.id].industryCodes,undefined);
+  assert.equal(JSON.stringify(state.pool[row.id].concepts),'["金融科技"]');
+  assert.equal(state.pool[row.id].conceptCodes,undefined);
+  assert.equal(state.pool[row.id].trend,'up');
+  latest.signalPool[row.id].concepts=[];
+  assert.equal((await api('state')).pool[row.id].concepts.length,0);
+  await api('pool',{action:'remove',ids:[row.id]});
+  latest.signalPool[row.id].concepts=['新概念'];
+  assert.equal(Object.keys((await api('state')).pool).length,0);
+  await api('pool',{action:'restore',ids:[row.id]});
+  assert.equal((await api('state')).pool[row.id].concepts[0],'新概念');
   // Embedded first load works without any JSON request; later failure retains the snapshot.
   const offline = {...ctx, window:{closebookBootstrap:latest}, localStorage:{getItem:()=> 'null'}};
   let attempted=0;offline.fetch=async()=>{attempted++;throw Error('network unavailable')};

@@ -3,17 +3,28 @@
   const key = 'closebook.pages.pool.v1:' + location.pathname.replace(/index\.html$/, '');
   const read = () => {try {const value=JSON.parse(localStorage.getItem(key) || '{}');return value && typeof value==='object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter(([,v])=>v && typeof v==='object' && v.row)) : {}} catch {return {}}};
   const save = value => localStorage.setItem(key, JSON.stringify(value));
-  let current, snapshot = window.closebookBootstrap || null, refreshing, stateRequest = 0;
+  function unpack(data) {
+    if (data?.calendarEncoded) {
+      const {start,open} = data.calendarEncoded, epoch = Date.parse(start+'T00:00:00Z');
+      data.calendar = [];
+      for (let i=0;i<open.length;i++) if (open[i]==='1') data.calendar.push(new Date(epoch+i*86400000).toISOString().slice(0,10));
+      delete data.calendarEncoded;
+    }
+    return data;
+  }
+  let current, snapshot = unpack(window.closebookBootstrap || null), refreshing, stateRequest = 0;
   let personalSource, personalSelection, personalCache;
   const days = new Map();
-  async function json(file) {
-    const response = await fetch(new URL('data/' + file, document.baseURI), {cache:'no-store'});
+  const charts = new Map();
+  async function json(file, cache='no-store') {
+    const response = await fetch(new URL('data/' + file, document.baseURI), {cache});
     if (!response.ok) throw Error('行情文件加载失败，请稍后刷新（' + response.status + '）');
     return response.json();
   }
   function historical(day) {
     if (!days.has(day)) {
-      const pending = json(day + '.json').catch(error => {
+      const suffix = snapshot?.assetVersion ? '?v='+snapshot.assetVersion : '';
+      const pending = json(day + '.json'+suffix, suffix?'default':'no-store').catch(error => {
         if (days.get(day) === pending) days.delete(day);
         throw error;
       });
@@ -22,23 +33,41 @@
     return days.get(day);
   }
   function refresh() {
-    if (!refreshing) refreshing = json('latest.json').then(next => {
+    if (!refreshing) refreshing = (async () => {
+      let next;
+      if (snapshot?.format === 2) {
+        const manifest = await json('manifest.json');
+        if (manifest.version === snapshot.version) return;
+        next = unpack(await json(manifest.file, 'default'));
+      } else next = await json('latest.json');
       // Retain historical cache across polls of the same publication. A changed
       // publication can include corrected history or updated classifications.
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         days.clear();
+        charts.clear();
         snapshot = next;
       }
-    }).finally(() => {refreshing = null});
+    })().finally(() => {refreshing = null});
     return refreshing;
   }
   function personal(data, overrides) {
     const selected = Object.fromEntries(Object.entries(data.signalPool || {}).map(([id,row])=>[id,{row,first:row.first,joinedAt:row.joinedAt,enabled:true}]));
     Object.assign(selected, overrides);
     const pool = {}, sets = {all:new Set(), industry:{}, concepts:{}};
+    const datesById = new Map();
+    for (const event of data.events) {
+      if (!datesById.has(event.id)) datesById.set(event.id, []);
+      datesById.get(event.id).push(event.day);
+    }
+    const calendarIndex = (day, inclusive=false) => {
+      let low=0, high=data.calendar.length;
+      while(low<high){const mid=(low+high)>>>1;if(data.calendar[mid]<day||(inclusive&&data.calendar[mid]===day))low=mid+1;else high=mid}
+      return low;
+    };
+    const through = calendarIndex(data.dates[0], true);
     for (const [id, entry] of Object.entries(selected)) {
       if (!entry.enabled) continue;
-      const row = data.reviews[id];
+      const row = data.reviews[id] || (data.format===2 ? data.signalPool?.[id] : null);
       const latest = {...(row || {...entry.row, trend:'pending', ma20:null, ma60:null, dataDate:null})};
       const classified=data.signalPool?.[id];
       // Reviews and saved selections may predate classification collection. Keep
@@ -50,10 +79,10 @@
         }
       }
       if (!latest.industries?.length && latest.industry) latest.industries=[latest.industry];
-      const dates = data.events.filter(e => e.id === id).map(e => e.day).sort();
+      const dates = (datesById.get(id) || []).sort();
       pool[id] = {...latest, first:dates[0] || entry.first, last:dates.at(-1) || entry.first,
-        joinedAt:entry.joinedAt, heldDays:data.calendar.filter(d => d >= entry.joinedAt && d <= data.dates[0]).length,
-        heldDaysEstimated:!data.calendar.length};
+        joinedAt:entry.joinedAt, heldDays:entry.joinedAt?Math.max(0,through-calendarIndex(entry.joinedAt)):0,
+        heldDaysEstimated:!data.calendar.length || !entry.joinedAt};
     }
     const coded = data.poolTaxonomy?.source === 'eastmoney-grid';
     for (const event of data.events) {
@@ -97,9 +126,20 @@
       return data;
     }
     if (url.pathname === '/chart') {
-      const day = url.searchParams.get('date');
-      if (!current?.dates.includes(day)) return [];
-      return (await json('charts-' + day + '.json'))[url.searchParams.get('id')] || [];
+      const day = url.searchParams.get('date'), id = url.searchParams.get('id');
+      if (!current?.dates.includes(day) || !/^(SH|SZ|BJ)[0-9]{6}$/.test(id || '')) return [];
+      const separate = current.format===2;
+      const file = separate ? `charts/${day}/${id}.json?v=${current.assetVersion}` : 'charts-' + day + '.json';
+      if (!charts.has(file)) {
+        const pending = json(file, 'default').catch(error => {
+          if (charts.get(file)===pending) charts.delete(file);
+          throw error;
+        });
+        if(charts.size>=64)charts.delete(charts.keys().next().value);
+        charts.set(file,pending);
+      }
+      const result = await charts.get(file);
+      return separate ? result : result[id] || [];
     }
     if (url.pathname === '/pool' && body) {
       const selected = read();

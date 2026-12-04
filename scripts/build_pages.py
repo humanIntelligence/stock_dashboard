@@ -1,5 +1,7 @@
 """Export only public market data; the SQLite database is never served by Pages."""
 import argparse
+from datetime import date, timedelta
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -64,19 +66,45 @@ def build(db_path, output):
     if not latest['dates'] and latest['status']['state'] in ('idle', 'closed'):
         latest['status']['message'] = '等待首次盘后采集。每小时自动检查，交易日收盘后更新；个人股票池仅保存在当前浏览器。'
     (data / 'latest.json').write_text(dumps(latest), encoding='utf-8')
+    assets = hashlib.sha256()
     for day in latest['dates']:
         state = store.state(day)
         classify(state['rows'], state['taxonomy'])
         # Shared metadata lives in latest.json; historical snapshots keep their own taxonomy.
         payload = {k: state[k] for k in ('date', 'report', 'rows', 'taxonomy')}
-        (data / f'{day}.json').write_text(dumps(payload), encoding='utf-8')
+        encoded = dumps(payload)
+        (data / f'{day}.json').write_text(encoded, encoding='utf-8')
+        assets.update(encoded.encode())
         ids = {r['id'] for r in state['rows']} | set(reviews)
         charts = {i: bars for i in ids if (bars := store.chart(i, day))}
+        # Keep the aggregate file for already-open clients from older releases.
         (data / f'charts-{day}.json').write_text(dumps(charts), encoding='utf-8')
+        chart_dir = data / 'charts' / day
+        chart_dir.mkdir(parents=True, exist_ok=True)
+        for code in sorted(ids):
+            encoded = dumps(charts.get(code, []))
+            (chart_dir / f'{code}.json').write_text(encoded, encoding='utf-8')
+            assets.update((day+code+encoded).encode())
+    # Pool rows already contain current reviews. Encode the full trading calendar
+    # as a day bitmap, preserving holidays and old browser-local join dates.
+    compact = dict(latest, format=2, assetVersion=assets.hexdigest()[:20],
+                   reviews={i:r for i,r in reviews.items() if i not in signal_pool},
+                   report={k:v for k,v in latest['report'].items() if k != 'taxonomy'})
+    if calendar:
+        start, end = date.fromisoformat(min(calendar)), date.fromisoformat(max(calendar))
+        open_days = set(calendar)
+        compact['calendarEncoded'] = dict(start=start.isoformat(),
+            open=''.join('1' if (start+timedelta(days=i)).isoformat() in open_days else '0'
+                         for i in range((end-start).days+1)))
+        del compact['calendar']
+    compact['version'] = hashlib.sha256(dumps(compact).encode()).hexdigest()[:20]
+    filename = f"snapshot-{compact['version']}.json"
+    (data / filename).write_text(dumps(compact), encoding='utf-8')
+    (data / 'manifest.json').write_text(dumps(dict(version=compact['version'], file=filename)), encoding='utf-8')
     html = (HERE / 'closebook.html').read_text(encoding='utf-8')
     html = html.replace('content="demo"', 'content="static"', 1)
     # Bundle the first snapshot and adapter so partial network failures cannot leave an empty shell.
-    bootstrap = dumps(latest).replace('<', '\\u003c')
+    bootstrap = dumps(compact).replace('<', '\\u003c')
     adapter = (HERE / 'scripts/static-api.js').read_text(encoding='utf-8')
     html = html.replace('<script>', '<noscript>请启用 JavaScript 查看行情列表。</noscript>'
                         + '<script>window.closebookBootstrap=' + bootstrap + ';\n' + adapter + '</script><script>', 1)

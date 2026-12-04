@@ -90,7 +90,7 @@ const pagedScan=()=>!demo&&S.view==='scan'&&!!S.scanSnapshot;
 function base(){return S.view==='scan'?S.rows.filter(signal):Object.values(S.pool)}
 function viewTax(){return demo?demoCatalog:S.view==='pool'?S.poolTaxonomy||{}:S.view==='hot'?S.hotTaxonomy||{}:S.taxonomy||{}}
 function boardList(dim){
- const t=viewTax();if(t.source!=='legacy')return t[dim]||[];
+ const t=viewTax();if(pagedScan()||t.source!=='legacy')return t[dim]||[];
  const all=S.view==='pool'?Object.values(S.pool):S.rows;
  const old=(dim==='industry'?all.map(r=>r.industry):all.flatMap(r=>r.concepts||[])).filter(Boolean);
  return [...new Set(old)].sort((a,b)=>a.localeCompare(b,'zh-CN')).map(name=>({name}));

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from closebook_server import Store, HERE, dumps, empty_review, held_days
+from scripts.scan_snapshots import export_scan, write_asset
 
 
 def build(db_path, output):
@@ -67,6 +68,7 @@ def build(db_path, output):
         latest['status']['message'] = '等待首次盘后采集。每小时自动检查，交易日收盘后更新；个人股票池仅保存在当前浏览器。'
     (data / 'latest.json').write_text(dumps(latest), encoding='utf-8')
     assets = hashlib.sha256()
+    overviews = {}
     for day in latest['dates']:
         state = store.state(day)
         classify(state['rows'], state['taxonomy'])
@@ -75,6 +77,8 @@ def build(db_path, output):
         encoded = dumps(payload)
         (data / f'{day}.json').write_text(encoded, encoding='utf-8')
         assets.update(encoded.encode())
+        overviews[day] = export_scan(data, state)
+        assets.update(dumps(overviews[day]).encode())
         ids = {r['id'] for r in state['rows']} | set(reviews)
         charts = {i: bars for i in ids if (bars := store.chart(i, day))}
         # Keep the aggregate file for already-open clients from older releases.
@@ -100,12 +104,18 @@ def build(db_path, output):
     compact['version'] = hashlib.sha256(dumps(compact).encode()).hexdigest()[:20]
     filename = f"snapshot-{compact['version']}.json"
     (data / filename).write_text(dumps(compact), encoding='utf-8')
-    (data / 'manifest.json').write_text(dumps(dict(version=compact['version'], file=filename)), encoding='utf-8')
+    initial = overviews.get(latest['date']) or export_scan(data, latest)
+    catalog = dict(format=3,version=compact['version'],assetVersion=compact['assetVersion'],fullFile=filename,
+                   dates=latest['dates'],date=latest['date'],status=latest['status'],poolIds=sorted(signal_pool),initial=initial,
+                   hotFile=write_asset(data,'hot',{k:latest[k] for k in ('hot','hotTaxonomy','status')}))
+    scan_filename = f"scan-{compact['version']}.json"
+    (data / scan_filename).write_text(dumps(catalog),encoding='utf-8')
+    (data / 'manifest.json').write_text(dumps(dict(version=compact['version'], file=filename, scanFile=scan_filename)), encoding='utf-8')
     html = (HERE / 'closebook.html').read_text(encoding='utf-8')
     html = html.replace('content="demo"', 'content="static"', 1)
     # Bundle the first snapshot and adapter so partial network failures cannot leave an empty shell.
-    bootstrap = dumps(compact).replace('<', '\\u003c')
-    adapter = (HERE / 'scripts/static-api.js').read_text(encoding='utf-8')
+    bootstrap = dumps(catalog).replace('<', '\\u003c')
+    adapter = (HERE / 'scripts/static-api.js').read_text(encoding='utf-8')+'\n'+(HERE / 'scripts/scan-api.js').read_text(encoding='utf-8')
     html = html.replace('<script>', '<noscript>请启用 JavaScript 查看行情列表。</noscript>'
                         + '<script>window.closebookBootstrap=' + bootstrap + ';\n' + adapter + '</script><script>', 1)
     html = html.replace('复盘已入池股票；趋势标签更新，移除由你决定。', '自动汇总历次扫描命中的股票；移除与恢复仅影响当前浏览器。')

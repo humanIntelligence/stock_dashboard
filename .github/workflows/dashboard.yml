@@ -33,6 +33,7 @@ jobs:
           node tests/static-api.test.cjs
           node tests/static-api-cache.test.cjs
           node tests/static-api-assets.test.cjs
+          node tests/scan-api.test.cjs
       - name: Restore persistent database
         run: |
           mkdir -p .state
@@ -50,7 +51,7 @@ jobs:
         run: python scripts/build_pages.py --db .state/closebook.sqlite3
       - name: Persist database and daily archives on data branch
         run: |
-          python scripts/archive_data.py --db .state/closebook.sqlite3 --output .state/archive-export
+          python scripts/archive_data.py --db .state/closebook.sqlite3 --output .state/archive-export --pages dist/data
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           export GIT_INDEX_FILE="$PWD/.state/data.index"

@@ -13,7 +13,7 @@ def write_gzip(path, value):
     path.write_bytes(gzip.compress(payload, mtime=0))
 
 
-def archive(source, output):
+def archive(source, output, pages=None):
     output.mkdir(parents=True, exist_ok=True)
     daily = output / 'archive'
     daily.mkdir(exist_ok=True)
@@ -34,8 +34,21 @@ def archive(source, output):
                 charts = {code: json.loads(bars) for code, bars in db.execute(
                     'SELECT id,bars FROM event_chart WHERE day=? ORDER BY id', (day,))}
                 filename = f'{day}.json.gz'
-                write_gzip(daily / filename, dict(schemaVersion=1, date=day,
-                    report=report, rows=rows, charts=charts, hotBoards=hot.get(day)))
+                page_snapshot = None
+                overview_file = pages / 'daily' / day / 'overview.json' if pages else None
+                if overview_file and overview_file.exists():
+                    overview = json.loads(overview_file.read_text())
+                    files = {name:json.loads((pages/name).read_text()) for name in
+                             set(overview['summaryFiles'].values()) | {overview['searchFile']}}
+                    summaries = [overview['summary'],*[files[name] for name in overview['summaryFiles'].values()]]
+                    for summary in summaries:
+                        for listing in summary['lists'].values():
+                            for name in listing['pages']:
+                                if name not in files:
+                                    files[name] = json.loads((pages/name).read_text())
+                    page_snapshot = dict(overview=overview,files=files)
+                write_gzip(daily / filename, dict(schemaVersion=2 if page_snapshot else 1, date=day,
+                    report=report, rows=rows, charts=charts, hotBoards=hot.get(day),pageSnapshot=page_snapshot))
                 index.append(dict(date=day, file=filename, signalCount=len(rows) if rows is not None else None,
                                   chartCount=len(charts), hasHotBoards=day in hot))
         finally:
@@ -48,6 +61,7 @@ def archive(source, output):
 
 - `archive/index.json`：交易日归档目录。
 - `archive/YYYY-MM-DD.json.gz`：当天的扫描报告、股票信号（含分类与趋势）、已保存 K 线及热门板块榜单。解压后为 UTF-8 JSON。
+- `pageSnapshot`：发布时预计算的每日总数、分组统计、排序分页与搜索索引，随当天归档保存。
 - `closebook.sqlite3.gz`：累计数据库，供下一次任务恢复，包含历史快照、日线缓存等。
 
 仅归档实际取得的数据。缺失的扫描或热门榜为 null，不代表零条结果；非交易日和完全失败的采集不生成虚假交易日。
@@ -59,5 +73,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--pages', type=Path, help='已构建的 dist/data 目录，随日归档保存页面快照')
     args = parser.parse_args()
-    archive(args.db, args.output)
+    archive(args.db, args.output, args.pages)

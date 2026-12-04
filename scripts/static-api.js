@@ -1,5 +1,5 @@
 /* Personal selections stay in this browser; market data is a daily static snapshot. */
-(() => {
+window.closebookCreateStaticApi = bootstrap => {
   const key = 'closebook.pages.pool.v1:' + location.pathname.replace(/index\.html$/, '');
   const read = () => {try {const value=JSON.parse(localStorage.getItem(key) || '{}');return value && typeof value==='object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter(([,v])=>v && typeof v==='object' && v.row)) : {}} catch {return {}}};
   const save = value => localStorage.setItem(key, JSON.stringify(value));
@@ -12,7 +12,7 @@
     }
     return data;
   }
-  let current, snapshot = unpack(window.closebookBootstrap || null), refreshing, stateRequest = 0;
+  let current, snapshot = unpack(bootstrap || null), refreshing, stateRequest = 0;
   let personalSource, personalSelection, personalCache;
   const days = new Map();
   const charts = new Map();
@@ -97,7 +97,7 @@
     }
     return {pool, poolDays:{all:sets.all.size, ...Object.fromEntries(['industry','concepts'].map(k => [k,Object.fromEntries(Object.entries(sets[k]).map(([g,s]) => [g,s.size]))]))}};
   }
-  window.closebookStaticApi = async (path, body) => {
+  return async (path, body) => {
     const url = new URL(path, 'https://static.invalid/');
     if (url.pathname === '/state') {
       const request = ++stateRequest;
@@ -160,4 +160,5 @@
     }
     throw Error('不支持的静态页面操作');
   };
-})();
+};
+window.closebookStaticApi = window.closebookCreateStaticApi(window.closebookBootstrap);
